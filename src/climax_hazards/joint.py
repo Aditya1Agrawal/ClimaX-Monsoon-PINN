@@ -349,7 +349,9 @@ def load_global_pretrained(net, ckpt_state: Dict, lat: np.ndarray, lon: np.ndarr
     * everything else (ViT blocks, aggregation, lead-time embedding, decoder) is copied unchanged.
     Returns a report; raises if any regional variable is missing from the pretraining set or a shape mismatches.
     """
-    sd = {k[len("net."):].replace("channel", "var"): v for k, v in ckpt_state.items() if k.startswith("net.")}
+    has_prefix = any(k.startswith("net.") for k in ckpt_state)
+    sd = {(k[len("net."):] if has_prefix else k).replace("channel", "var"): v for k, v in ckpt_state.items()
+          if k.startswith("net.") or not has_prefix}                # old ClimaX names: channel_embed/query/agg
     own = net.state_dict()
     p = net.patch_size
     missing_vars = [v for v in net.default_vars if v not in pretrain_vars]
@@ -387,5 +389,8 @@ def load_global_pretrained(net, ckpt_state: Dict, lat: np.ndarray, lon: np.ndarr
     if bad:
         raise ValueError(f"shape mismatch after remapping: {bad}")
     res = net.load_state_dict({k: v for k, v in out.items() if k in own}, strict=False)
+    if res.missing_keys:
+        raise ValueError(f"pretrained checkpoint lacks {len(res.missing_keys)} tensors, e.g. {res.missing_keys[:5]}; "
+                         f"checkpoint keys start with {list(ckpt_state)[:5]}")
     return {"missing": list(res.missing_keys), "unexpected": [k for k in out if k not in own],
             "copied": len([k for k in out if k in own]), "variables_mapped": dict(zip(net.default_vars, idx))}

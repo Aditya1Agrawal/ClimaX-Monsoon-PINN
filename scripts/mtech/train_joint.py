@@ -218,7 +218,7 @@ def main():
         src = args.pretrained_global
         ck = (torch.hub.load_state_dict_from_url(src, map_location="cpu") if src.startswith("http")
               else torch.load(src, map_location="cpu", weights_only=False))
-        rep = J.load_global_pretrained(net, ck["state_dict"], lat, np.load(os.path.join(args.data_dir, "lon.npy")))
+        rep = J.load_global_pretrained(net, ck.get("state_dict", ck), lat, np.load(os.path.join(args.data_dir, "lon.npy")))
         del ck
         log(f"initialised from the global pretrained ClimaX {src}: {rep['copied']} tensors, missing {rep['missing']}")
         init_meta = {"init": src, "init_kind": "global_pretrained_cmip6", "missing": rep["missing"]}

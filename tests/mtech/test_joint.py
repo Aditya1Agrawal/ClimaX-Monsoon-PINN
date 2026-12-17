@@ -233,5 +233,12 @@ def test_global_pretrained_mapped_by_name_and_location():
     tok = lambda a, b: float(a * 32 + b)                                                             # noqa: E731
     want = 0.5 * (tok(8, 6) + tok(9, 6))
     assert abs(float(r["pos_embed"][0, 0, 0]) - want) < 1e-4
+    # the released checkpoint uses the old names (channel_embed, channel_query, channel_agg)
+    old_names = {k.replace("var_", "channel_"): v for k, v in sd.items()}
+    reg2 = ClimaX(mine, img_size=[6, 6], **kw)
+    assert J.load_global_pretrained(reg2, old_names, lat, lon)["missing"] == []
+    assert torch.equal(reg2.state_dict()["var_embed"], r["var_embed"])
+    with pytest.raises(ValueError):                      # nothing silently left at random initialisation
+        J.load_global_pretrained(ClimaX(mine, img_size=[6, 6], **kw), {"net.pos_embed": sd["net.pos_embed"]}, lat, lon)
     with pytest.raises(ValueError):
         J.load_global_pretrained(ClimaX(["not_a_variable"], img_size=[6, 6], **kw), sd, lat, lon)
