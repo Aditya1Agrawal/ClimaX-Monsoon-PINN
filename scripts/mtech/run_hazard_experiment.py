@@ -49,6 +49,8 @@ def main():
     p.add_argument("--checkpoint", action="append", default=[], help="name=path, repeatable")
     p.add_argument("--hazards", nargs="+", default=list(hd.HAZARDS))
     p.add_argument("--issue_hours", type=int, nargs="+", default=[0])
+    p.add_argument("--train_years", type=int, default=None,
+                   help="train heads / logistic on the last N training years only (low-data experiments)")
     p.add_argument("--seeds", type=int, nargs="+", default=[0, 1, 2])
     p.add_argument("--epochs", type=int, default=40)
     p.add_argument("--no_logistic", action="store_true")
@@ -81,6 +83,12 @@ def main():
     T, X, Y = {}, {}, {}
     for s in SPLITS:
         T[s], X[s] = hd.load_inputs(args.data_dir, s, variables, tuple(args.issue_hours))
+        if s == "train" and args.train_years:
+            yrs = T[s].astype("datetime64[Y]").astype(int) + 1970
+            keep_y = np.unique(yrs)[-args.train_years:]
+            sel = np.isin(yrs, keep_y)
+            T[s], X[s] = T[s][sel], X[s][sel]
+            print(f"low-data run: training years {keep_y[0]}-{keep_y[-1]}", flush=True)
         if args.max_samples:
             idx = np.linspace(0, len(T[s]) - 1, min(args.max_samples, len(T[s]))).astype(int)
             T[s], X[s] = T[s][idx], X[s][idx]

@@ -1,0 +1,285 @@
+\chapter{RESULTS AND DISCUSSION}
+\label{ch:results}
+
+\section{General}
+This chapter reports the experiments in the order in which they were carried out, because each one was designed from the findings of the previous one (Table~\ref{tab:experiments}). All scores are on the test years 2015--2018, which were never used for training, model selection, calibration or threshold choice. PR-AUC values of learned models are means over three seeds unless stated otherwise, and bracketed ranges are 95\,\% paired block-bootstrap confidence intervals.
+
+\begin{table}[H]
+\centering
+\caption{Overview of the experiments}
+\label{tab:experiments}
+\small
+\begin{tabular}{@{}p{3.6cm}p{9.8cm}@{}}
+\toprule
+\textbf{Experiment} & \textbf{Question}\\
+\midrule
+Joint training v1 & Does joint training of weather and hazard heads with uncertainty weighting help hazard detection?\\
+Staged training v2 (A, B, C) & Does the single-layer physics loss help, and does joint training help once its problems are fixed?\\
+Multi-layer physics v3 & Does a column-wide physics loss fix the failure of the single-layer loss?\\
+Analysis and demonstration & Calibration, blending, spatial skill, real events and real-time use\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\section{Joint Fine-Tuning v1}
+The joint model (five tasks, uncertainty weighting, initialised from the base encoder) reached a heatwave PR-AUC of 0.254, extreme wind 0.052 and extreme rainfall 0.172. It did not significantly beat frozen hazard heads on the same base encoder for any hazard (heatwave $+0.018$ [$-0.005$, $0.040$]), and it was significantly worse than logistic regression for wind ($-0.021$ [$-0.045$, $-0.004$]). Two problems were identified (Figure~\ref{fig:v1curves}):
+\begin{enumerate}
+  \item \textbf{Overfitting amplified by the weighting.} The hazard training losses fell by about 70\,\% in six epochs while the validation PR-AUC peaked at epoch 2. Because uncertainty weighting sets $e^{-s_i} \approx 1/\mathcal{L}_i$, the weights of the overfitting hazard tasks kept growing (heatwave from 1.1 to 3.4). The 24 hourly samples of each day share one label, so the effective sample size is much smaller than the number of pairs.
+  \item \textbf{Near-surface weather degraded below climatology} (t2m RMSE 2.369\,K against 2.263\,K). Selection by hazard PR-AUC stopped at epoch 2 while the weather forecast was still improving (validation t2m RMSE fell from 3.13 to 2.40\,K over epochs 0--6). The hypsometric error of the unconstrained 850--925\,hPa layer rose to 4.3\,m (climatology 1.5\,m).
+\end{enumerate}
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=\textwidth]{joint_v1_training_curves}
+\caption{Joint training v1: learned task weights $e^{-s_i}$ (left, log scale) and validation PR-AUC (right) per epoch}
+\label{fig:v1curves}
+\end{figure}
+
+\section{Staged Training v2}
+\label{sec:v2}
+\subsection{Stage A: Encoder Adaptation}
+Fine-tuning the base encoder for the forecast first, with and without the single-layer physics loss, fixed the near-surface degradation: both variants beat persistence on every variable and match or beat climatology (Table~\ref{tab:stageA}). The single-layer physics loss did not help the forecast (t2m 1.4\,\% worse) and did not improve the consistency of its own 500--850\,hPa layer (10.96 against 10.98\,m), but it made the unconstrained lower layers markedly less consistent: 36\,\% worse at 700--850\,hPa and 2.4 times worse at 850--925\,hPa, reproducibly in all three seeds. A constraint on one layer with a two-level mean temperature appears to push the inconsistency into the neighbouring layers.
+
+\subsection{Stage B: Frozen Heads on Physics and No-Physics Encoders}
+With frozen heads on the six Stage-A encoders, physics and no-physics encoders gave the same hazard skill within noise (heatwave 0.248 against 0.244, wind 0.060 against 0.060, rainfall 0.219 against 0.224); the only significant difference was a tiny heatwave gain in one of three seeds. Stage-A adaptation raised frozen-head rainfall PR-AUC from 0.174 on the base encoder to about 0.22, and all six encoders beat logistic regression on extreme rainfall significantly (by 0.055 to 0.066).
+
+\subsection{Stage C: Joint Training with Capped Weights and GradNorm}
+Table~\ref{tab:stageC} compares joint training from the best Stage-A encoder with frozen heads on the same encoder. The fixes worked mechanically: validation weather stayed within 1\,\% of the start, no batch overflowed, the hazard weights stayed at the cap, and overfitting was slower. GradNorm pushed all hazard weights to the floor (0.05) from the first epoch, because their gradients on the shared layer were large, so the encoder was driven mainly by weather and physics. Nevertheless, neither balancer improved heatwave or wind detection, and both reduced rainfall skill, significantly so with uncertainty weighting ($-0.043$ [$-0.085$, $-0.005$]). Fine-tuning the encoder on the sparse rainfall labels (nine boxes) appears to overfit.
+
+\begin{table}[H]
+\centering
+\caption{Stage C: test PR-AUC of joint training against frozen heads on the same encoder}
+\label{tab:stageC}
+\begin{tabular}{@{}lccc@{}}
+\toprule
+\textbf{Model} & \textbf{Heatwave} & \textbf{Extreme wind} & \textbf{Extreme rainfall}\\
+\midrule
+Frozen heads (same encoder) & 0.245 & 0.060 & \textbf{0.223}\\
+Joint, capped uncertainty weighting & 0.246 & 0.057 & 0.183$^{*}$\\
+Joint, GradNorm & \textbf{0.251} & 0.060 & 0.193\\
+\bottomrule
+\multicolumn{4}{@{}l}{\footnotesize $^{*}$ significantly worse than frozen heads: $-0.043$ [$-0.085$, $-0.005$]}
+\end{tabular}
+\end{table}
+
+\section{Multi-Layer Physics Loss (v3)}
+The multi-layer loss of Equation~\ref{eq:multi} was trained in Stage A with three seeds. The automatically chosen layer scales were consistent across seeds (3.8, 5.6, 2.7, 2.3, 18 and 70\,m from 925--850 up to 250--50\,hPa). Figure~\ref{fig:hyps} and Table~\ref{tab:stageA} compare the three variants.
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}
+\begin{axis}[
+  ybar, bar width=9pt, width=0.95\textwidth, height=6.4cm,
+  area legend, ymin=0, ymax=5.0, ylabel={Hypsometric error (m)},
+  symbolic x coords={La,Lb,Lc,Ld},
+  xtick=data, xticklabels={850--925,700--850,600--700,500--600}, xlabel={Layer (hPa)},
+  nodes near coords, every node near coord/.append style={font=\scriptsize, rotate=90, anchor=west, /pgf/number format/fixed, /pgf/number format/fixed zerofill, /pgf/number format/precision=2},
+  legend style={at={(0.5,-0.25)}, anchor=north, legend columns=3, draw=none, font=\small},
+  enlarge x limits=0.15, ymajorgrids, grid style={gray!25}]
+\addplot[fill=gray!35, draw=black] coordinates {(La,1.53) (Lb,3.01) (Lc,1.63) (Ld,1.77)};
+\addplot[fill=gray!75, draw=black] coordinates {(La,3.64) (Lb,4.10) (Lc,1.63) (Ld,3.25)};
+\addplot[fill=black, draw=black] coordinates {(La,1.48) (Lb,2.93) (Lc,1.58) (Ld,1.76)};
+\legend{No physics, Single layer, Multi-layer (proposed)}
+\end{axis}
+\end{tikzpicture}
+\caption{Hypsometric residual error of the 72-hour forecast for the lower-tropospheric layers (test, mean of three seeds; lower is better)}
+\label{fig:hyps}
+\end{figure}
+
+\begin{table}[H]
+\centering
+\caption{Test results of the three physics variants (mean of three seeds) with climatology and persistence}
+\label{tab:stageA}
+\small
+\begin{tabular}{@{}lccccc@{}}
+\toprule
+\textbf{Metric} & \textbf{Multi-layer} & \textbf{No physics} & \textbf{Single layer} & \textbf{Clim.} & \textbf{Pers.}\\
+\midrule
+t2m RMSE (K) & 2.213 & \textbf{2.209} & 2.239 & 2.263 & 2.437\\
+u10 RMSE (m\,s$^{-1}$) & 1.792 & \textbf{1.790} & 1.803 & 1.804 & 2.212\\
+T850 RMSE (K) & \textbf{1.713} & 1.715 & 1.727 & 1.825 & 2.065\\
+z500 RMSE (m$^2$\,s$^{-2}$) & \textbf{250.9} & 251.9 & 251.3 & 280.0 & 289.9\\
+\midrule
+Hyps. error 850--925\,hPa (m) & \textbf{1.48} & 1.53 & 3.64 & 1.53 & 1.83\\
+Hyps. error 700--850\,hPa (m) & \textbf{2.93} & 3.01 & 4.10 & 3.02 & 3.71\\
+Hyps. error 600--700\,hPa (m) & \textbf{1.58} & 1.63 & 1.63 & 1.65 & 2.07\\
+Hyps. error 500--600\,hPa (m) & \textbf{1.76} & 1.77 & 3.25 & 1.77 & 2.33\\
+Hyps. error 250--500\,hPa (m) & 16.86 & \textbf{16.73} & 17.22 & 16.92 & 21.35\\
+Hyps. error 50--250\,hPa (m) & 70.47 & 70.51 & \textbf{70.39} & 74.31 & 82.81\\
+\midrule
+Heatwave PR-AUC (frozen heads) & 0.242 & 0.244 & \textbf{0.248} & 0.089 & 0.141\\
+Extreme wind PR-AUC & 0.060 & 0.060 & 0.060 & 0.033 & 0.012\\
+Extreme rainfall PR-AUC & 0.219 & \textbf{0.224} & 0.219 & 0.069 & 0.022\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+The results support three statements:
+\begin{enumerate}
+  \item \textbf{The single-layer failure is fixed.} Against the single-layer loss, the multi-layer loss reduces the residual error by 59\,\% (850--925\,hPa), 28\,\% (700--850\,hPa) and 46\,\% (500--600\,hPa), and the forecast is better on every reported variable.
+  \item \textbf{Consistency improves at no forecast cost.} Against no physics, the four layers below 500\,hPa are 0.5--3.0\,\% more consistent, identically in all seeds, and the multi-layer model is the only one that beats climatology on all four. All forecast RMSEs stay within $\pm$0.4\,\% of no physics. The upper layers are unchanged or slightly worse (250--500\,hPa $+0.8$\,\%).
+  \item \textbf{Physics does not change hazard detection.} All per-seed differences between multi-layer and no physics include zero. The heatwave difference to the single-layer loss ($-0.005$ to $-0.009$) is significant in two of three seeds but very small.
+\end{enumerate}
+Because the improved layers are the quantities that the loss trains, an improvement was expected; the finding is that it comes without moving error into other layers and without degrading the forecast, unlike the single-layer loss.
+
+\section{Final Hazard System}
+\subsection{Detection Skill}
+The final system uses the three multi-layer encoders with frozen heads (probabilities averaged over the encoders), Platt calibration and a blend with logistic regression. Figure~\ref{fig:prauc} and Table~\ref{tab:final} compare it with the baselines.
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}
+\begin{axis}[
+  ybar, bar width=7pt, width=0.95\textwidth, height=6.8cm,
+  area legend, ymin=0, ymax=0.32, ylabel={Test PR-AUC},
+  symbolic x coords={Ha,Hb,Hc},
+  xtick=data, xticklabels={Heatwave,Extreme wind,Extreme rainfall},
+  nodes near coords, every node near coord/.append style={font=\scriptsize, rotate=90, anchor=west, /pgf/number format/fixed, /pgf/number format/fixed zerofill, /pgf/number format/precision=3},
+  legend style={at={(0.5,-0.15)}, anchor=north, legend columns=3, draw=none, font=\small},
+  enlarge x limits=0.22, ymajorgrids, grid style={gray!25},
+  yticklabel style={/pgf/number format/fixed, /pgf/number format/precision=2}]
+\addplot[fill=white, draw=black] coordinates {(Ha,0.089) (Hb,0.033) (Hc,0.069)};
+\addplot[fill=gray!25, draw=black] coordinates {(Ha,0.141) (Hb,0.012) (Hc,0.022)};
+\addplot[fill=gray!55, draw=black] coordinates {(Ha,0.235) (Hb,0.074) (Hc,0.165)};
+\addplot[fill=gray!85, draw=black] coordinates {(Ha,0.247) (Hb,0.062) (Hc,0.227)};
+\addplot[fill=black, draw=black] coordinates {(Ha,0.260) (Hb,0.074) (Hc,0.227)};
+\legend{Climatology, Persistence, Logistic regression, ClimaX (ours), ClimaX + logistic blend}
+\end{axis}
+\end{tikzpicture}
+\caption{Test PR-AUC of the final system and the baselines (no-skill level = prevalence: 0.092, 0.009, 0.018)}
+\label{fig:prauc}
+\end{figure}
+
+\begin{table}[H]
+\centering
+\caption{Test scores of the final system (BSS and ECE after Platt calibration)}
+\label{tab:final}
+\small
+\begin{tabular}{@{}llcccc@{}}
+\toprule
+\textbf{Hazard} & \textbf{Model} & \textbf{PR-AUC} & \textbf{ROC-AUC} & \textbf{BSS} & \textbf{ECE}\\
+\midrule
+\multirow{4}{*}{Heatwave} & Climatology & 0.089 & 0.486 & 0.000 & 0.038\\
+ & Logistic regression & 0.235 & 0.723 & 0.089 & 0.011\\
+ & ClimaX & 0.247 & 0.730 & 0.090 & 0.011\\
+ & Blend & \textbf{0.260} & \textbf{0.739} & \textbf{0.097} & 0.011\\
+\midrule
+\multirow{4}{*}{Extreme wind} & Climatology & 0.033 & 0.825 & 0.000 & 0.001\\
+ & Logistic regression & 0.074 & 0.856 & 0.019 & 0.000\\
+ & ClimaX & 0.062 & 0.867 & 0.014 & 0.001\\
+ & Blend & \textbf{0.074} & \textbf{0.878} & \textbf{0.020} & 0.001\\
+\midrule
+\multirow{4}{*}{Extreme rainfall} & Climatology & 0.069 & 0.862 & 0.000 & 0.002\\
+ & Logistic regression & 0.165 & 0.908 & 0.055 & 0.003\\
+ & ClimaX & \textbf{0.227} & \textbf{0.926} & \textbf{0.084} & 0.003\\
+ & Blend ($w=1$) & \textbf{0.227} & \textbf{0.926} & \textbf{0.084} & 0.003\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{itemize}
+  \item \textbf{Extreme rainfall:} ClimaX beats logistic regression by $+0.062$ [$0.017$, $0.116$]; the validation-chosen blend gives logistic regression no weight.
+  \item \textbf{Heatwave:} the blend ($w=0.5$) beats logistic regression by $+0.025$ [$0.013$, $0.035$].
+  \item \textbf{Extreme wind:} logistic regression is the strongest single model; the blend ($w=0.6$) adds $+0.012$ [$0.005$, $0.021$] over ClimaX.
+\end{itemize}
+
+\subsection{Calibration}
+The raw probabilities of ClimaX and of logistic regression are strongly over-confident (expected calibration error 0.16--0.28, Brier skill against climatology $-1.4$ to $-10$), as a consequence of the class-weighted training. Platt scaling fitted on the validation years removes this (Figure~\ref{fig:reliability}): the calibration error falls to at most 0.011 and the Brier skill becomes positive for every hazard, without changing PR-AUC.
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=\textwidth]{reliability}
+\caption{Reliability diagrams on the test years: raw and calibrated ClimaX, and logistic regression}
+\label{fig:reliability}
+\end{figure}
+
+\subsection{Spatial Skill}
+Figure~\ref{fig:skillmaps} shows where ClimaX beats logistic regression. For extreme rainfall it is better in 8 of 9 boxes ($+0.01$ to $+0.12$) over central and peninsular India. For heatwaves it gains most over the central-west (up to $+0.13$) and is weaker along the northern 31\textdegree N row. For extreme wind, the cells where logistic regression is much better lie over the sea.
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.92\textwidth]{skill_maps}
+\caption{Per-cell test PR-AUC of ClimaX and logistic regression and their difference (cells with at least 10 events)}
+\label{fig:skillmaps}
+\end{figure}
+
+\section{Case Studies of Real Events}
+Four events of the test years were analysed with forecasts issued three days ahead, calibrated probabilities and the validation-chosen alert threshold (Table~\ref{tab:cases}). The day shown on the maps follows a fixed rule (the middle of the longest run of event days), not the forecast quality.
+
+\begin{table}[H]
+\centering
+\caption{Real-event case studies: hits, misses and false alarms of three-day alerts}
+\label{tab:cases}
+\small
+\begin{tabular}{@{}lccc@{}}
+\toprule
+\textbf{Event} & \textbf{Days} & \textbf{ClimaX H/M/FA} & \textbf{Logistic H/M/FA}\\
+\midrule
+May 2015 heatwave, AP / Telangana & 13 & 9 / 4 / 2 & 10 / 3 / 5\\
+Nov--Dec 2015 Chennai floods & 8 & 5 / 3 / 6 & 1 / 7 / 2\\
+July 2017 Gujarat floods & 6 & 1 / 5 / 3 & 3 / 3 / 7\\
+October 2018 Cyclone Titli & 3 & 0 / 3 / 0 & 0 / 3 / 0\\
+\bottomrule
+\multicolumn{4}{@{}l}{\footnotesize H = hits, M = misses, FA = false alarms over the event window}
+\end{tabular}
+\end{table}
+
+Both models picked up the May 2015 heatwave about three days ahead, ClimaX with fewer false alarms (Figure~\ref{fig:caseheat}). ClimaX caught five of the eight extreme-rainfall days around the Chennai floods, which logistic regression largely missed (Figure~\ref{fig:casechennai}); logistic regression did better for the Gujarat floods of 2017. Neither model predicted the winds of Cyclone Titli: a tropical cyclone is much smaller than a 5.625\textdegree{} cell and its winds are not resolved in the coarse inputs. The 2018 Kerala floods could not be evaluated, because no rainfall box with sufficient IMD coverage contains Kerala at this resolution.
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=\textwidth]{case_heatwave_2015_andhra_telangana}
+\caption{May 2015 heatwave: probabilities issued three days ahead over the case cells (left; grey = observed event days, dotted = alert threshold) and maps for 25 May 2015}
+\label{fig:caseheat}
+\end{figure}
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=\textwidth]{case_rain_2015_chennai}
+\caption{Nov--Dec 2015 Chennai floods: extreme-rainfall probabilities issued three days ahead and maps for the box containing Chennai}
+\label{fig:casechennai}
+\end{figure}
+
+\section{Demonstration and Real-Time Mode}
+A demonstration application (Appendix~\ref{app:demo}) runs the three encoders and their heads on a laptop CPU in under one second per forecast, and reproduces the probabilities of the Kaggle runs to within $2\times10^{-6}$. It shows the hazard maps with alerts and their verification, the weather forecast, the per-layer physical consistency and an animated replay of the case studies.
+
+A real-time mode feeds the model with the current 00 UTC analysis of the NOAA Global Forecast System (GFS) obtained through the Open-Meteo service at the 36 cell centres, converted to the training units. Because the model was trained on ERA5, this is a domain shift and the mode is experimental. Twenty-eight three-day forecasts issued in the four weeks before 22 November 2026 were verified against the GFS analysis (Table~\ref{tab:realtime}). Geopotential and the 10\,m winds beat persistence by about 20\,\%, while the temperatures do not: GFS and ERA5 differ systematically near the surface and below ground over the Himalaya and Tibet at this resolution. A per-cell bias correction improved temperatures but degraded geopotential and wind and was not adopted.
+
+\begin{table}[H]
+\centering
+\caption{Real-time mode: RMSE of 28 three-day forecasts from GFS inputs against the GFS analysis}
+\label{tab:realtime}
+\begin{tabular}{@{}lccc@{}}
+\toprule
+\textbf{Variable} & \textbf{ClimaX} & \textbf{Persistence} & \textbf{Improvement}\\
+\midrule
+z500 (m$^2$\,s$^{-2}$) & 250.4 & 312.1 & $+19.8$\,\%\\
+u10 (m\,s$^{-1}$) & 2.32 & 2.85 & $+18.6$\,\%\\
+v10 (m\,s$^{-1}$) & 2.21 & 2.81 & $+21.4$\,\%\\
+T850 (K) & 2.43 & 2.20 & $-10.5$\,\%\\
+t2m (K) & 3.29 & 2.12 & $-55.2$\,\%\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\section{Discussion}
+\subsection{What the Physics Loss Does}
+The physics loss is a supervised penalty on inconsistent forecast errors: the difference of residuals is a fixed linear combination of the geopotential and temperature errors. Applied to one layer, it can be satisfied by moving errors into the layers it does not see, which is what the single-layer loss did. Applied to the whole column with per-layer scaling, it acts as a consistency regulariser that improves the lower troposphere without hurting accuracy. It does not, however, add hazard-relevant information to the encoder: the hazard heads perform the same on all three encoders. The physics loss should therefore be presented as a means of physical consistency, not of hazard skill.
+
+\subsection{Why Joint Training Did Not Help}
+The hazard labels are few and coarse: about 130 extreme-wind and 65 extreme-rainfall event cell-days per year, the latter in only nine boxes. Fine-tuning a 107-million-parameter encoder on these labels overfits, while the frozen encoder, trained on hundreds of thousands of forecast pairs, already contains the information the heads need. Capping the uncertainty weights and using GradNorm prevented the weather forecast from degrading, but they cannot create positive transfer that the data do not support.
+
+\subsection{Strength of Logistic Regression}
+Logistic regression on the raw fields is a strong baseline at this resolution, particularly for extreme wind, whose box-mean label is close to a threshold on the input wind itself. The value of the ClimaX encoder is clearest for extreme rainfall, which is not an input variable and depends on the large-scale circulation, and the blend combines the strengths of both models.
+
+\subsection{Non-Stationarity}
+Fixed 1979--2010 heatwave thresholds give 1.7 times more heatwave days in the test years. Threshold-free PR-AUC and calibration fitted on recent validation years handle this shift; the test years nevertheless differ from the training distribution, which is a realistic setting for a warning system.
+
+\section{Limitations}
+\begin{itemize}
+  \item The 5.625\textdegree{} grid (about 625\,km) resolves only box-mean extremes; cyclones, coastal rainfall and local heat are not resolved, and only nine boxes have rainfall labels.
+  \item All encoders are fine-tuned from one data-only checkpoint trained from scratch; the seeds vary the fine-tuning, not the original training. Pre-trained ClimaX weights were not used.
+  \item A single lead time (72 hours) was studied.
+  \item The IMD day convention (24-hour accumulation ending at 03 UTC) was not verified against the original documentation; an error would shift the rainfall targets of all models equally by one day.
+  \item The real-time mode suffers from the ERA5--GFS domain shift and is not part of the validated results.
+\end{itemize}

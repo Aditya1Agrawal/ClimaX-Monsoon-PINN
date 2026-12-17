@@ -1,0 +1,63 @@
+\chapter{LITERATURE REVIEW}
+\label{ch:lit}
+
+\section{General}
+This chapter reviews five bodies of work that this thesis builds on: data-driven weather prediction, weather foundation models, extreme-weather prediction with emphasis on India, physics-informed machine learning, and multi-task learning with adaptive loss balancing. It closes with the evaluation of rare-event forecasts and the research gap.
+
+\section{Data-Driven Weather Prediction}
+The availability of the ERA5 reanalysis \citep{hersbach2020era5}, a consistent hourly record of the global atmosphere since 1940 at 0.25\textdegree, made it possible to train deep networks to forecast the atmosphere directly from data. \citet{rasp2020weatherbench} introduced WeatherBench, which regrids ERA5 to 5.625\textdegree, 2.8125\textdegree{} and 1.40625\textdegree{} and defines a common evaluation protocol (latitude-weighted RMSE of 500\,hPa geopotential and 850\,hPa temperature at 3 and 5 days) with persistence and climatology baselines. This work uses the 5.625\textdegree{} WeatherBench data and adopts its baselines.
+
+At high resolution, FourCastNet \citep{pathak2022fourcastnet} used adaptive Fourier neural operators, Pangu-Weather \citep{bi2023pangu} used a three-dimensional Earth-specific transformer, and GraphCast \citep{lam2023graphcast} used a graph neural network; the latter two reported deterministic medium-range skill exceeding that of the operational ECMWF forecast on most verification targets. All of these are trained to minimise a squared error, so their forecasts become smoother with lead time and under-represent the intensity of extremes.
+
+\section{Weather Foundation Models}
+ClimaX \citep{nguyen2023climax} is a vision-transformer \citep{dosovitskiy2021vit,vaswani2017attention} foundation model for weather and climate. Each input variable is embedded separately into patch tokens (variable tokenisation), the variables at each location are merged by cross-attention (variable aggregation), and a lead-time embedding conditions the forecast. Pre-trained on climate-model simulations and fine-tuned on ERA5, ClimaX supports global and regional forecasting, downscaling and climate projection with one architecture. Aurora \citep{bodnar2025aurora} scales the foundation-model approach to the wider Earth system, including air quality, ocean waves and tropical cyclone tracks.
+
+Foundation models are attractive for a regional hazard system because one encoder can be shared by several downstream tasks. However, the published models output weather fields; converting their representations into hazard probabilities, and testing whether the representation carries hazard-relevant information, is left to the user.
+
+\section{Extreme-Weather Prediction}
+\subsection{Definitions of Extremes}
+Heatwaves are commonly defined by a percentile of daily maximum temperature combined with a minimum duration \citep{perkins2013heatwaves}, and the ETCCDI indices define percentile-based indices of extreme temperature and precipitation relative to a base period \citep{zhang2011etccdi}. The India Meteorological Department (IMD) defines heatwaves with absolute station criteria (for example a maximum of at least 40\,\textdegree C in the plains together with a departure of at least 4.5\,\textdegree C from normal) \citep{ndma2019heatwave}. Such station criteria rarely hold for grid-box means at 5.625\textdegree, which is why this work uses percentile definitions with training-period thresholds (Chapter~\ref{ch:data}).
+
+\subsection{Extremes over India}
+\citet{rohini2016heatwaves} reported increasing frequency and duration of heatwaves over India, and \citet{goswami2006extreme} found a rising trend of heavy rainfall events over central India. The IMD 0.25\textdegree{} gridded daily rainfall data set \citep{pai2014imd}, interpolated from more than 6\,900 rain gauges, provides observation-based rainfall for labelling extreme-rainfall events over Indian land.
+
+\subsection{Machine Learning for Extremes}
+Recent work targets extremes directly. UniExtreme \citep{ni2025uniextreme} adds extreme-aware components to a weather foundation model to improve forecasts of extreme events. \citet{cho2026heatwave} couple land and atmosphere in a deep-learning model for heatwave prediction, and \citet{tawfeeq2026imbalance} study rare heatwave and coldwave prediction under severe class imbalance. These studies are global or station based and are not physics constrained or specific to India.
+
+\section{Physics-Informed Machine Learning}
+Physics-informed neural networks add the residual of a governing equation to the loss \citep{raissi2019pinn}. In weather and climate, physical knowledge can enter through the data, the architecture or the loss \citep{karniadakis2021piml,kashinath2021piml}. \citet{bugaev2026physics} reported that physics-constrained networks improve short-term forecast skill in a regional case study.
+
+The hypsometric equation relates the thickness of a layer between pressures $p_u < p_l$ to its mean temperature \citep{wallace2006atmos}:
+\begin{equation}
+\frac{\Phi_{p_u} - \Phi_{p_l}}{g} = \frac{R_d}{g}\, \bar{T} \ln\frac{p_l}{p_u}.
+\label{eq:hyps}
+\end{equation}
+It holds exactly for virtual temperature in hydrostatic balance, and therefore provides a simple, differentiable consistency check between the geopotential and temperature outputs of a forecast model. Its effect on hazard detection has not been reported.
+
+\section{Multi-Task Learning and Loss Balancing}
+Multi-task learning shares a representation between related tasks and can improve generalisation, but it can also cause negative transfer when tasks compete \citep{ruder2017mtl}. When the losses have different units and scales, a fixed weighted sum depends on hand-tuned weights. \citet{kendall2018uncertainty} learn a homoscedastic uncertainty $\sigma_i$ per task and minimise $\sum_i \frac{1}{2\sigma_i^2}\mathcal{L}_i + \log\sigma_i$, so that tasks with large loss are down-weighted automatically. GradNorm \citep{chen2018gradnorm} instead adapts the task weights so that the gradient norms of the weighted losses on a shared layer are balanced, with an exponent $\alpha$ that favours slowly learning tasks. Both are tested in this work.
+
+\section{Evaluation of Rare-Event Forecasts}
+For rare events, accuracy and ROC-AUC can be high for an uninformative model. The precision--recall curve and its area (PR-AUC) are more informative under class imbalance \citep{saito2015pr}, and the no-skill PR-AUC equals the event prevalence. Probabilities must also be calibrated to be usable for warnings; neural classifiers are often mis-calibrated \citep{guo2017calibration}, and Platt scaling \citep{platt1999probabilistic} fits a logistic map on held-out data to correct this. Because weather is correlated in time, confidence intervals must resample blocks of consecutive days rather than single days \citep{kunsch1989jackknife}.
+
+\section{Research Gap}
+Table~\ref{tab:litgap} summarises the literature. Existing studies address global weather forecasting, extreme-event prediction or physics-informed learning largely in isolation. No identified work extends a physics-informed regional foundation model with multi-hazard detection over India, measures the effect of physics regularisation on physical consistency throughout the atmospheric column and on hazard detection, or compares frozen and jointly trained hazard heads with adaptive loss balancing against honest baselines.
+
+\begin{table}[H]
+\centering
+\caption{Summary of related work and the gap addressed}
+\label{tab:litgap}
+\small
+\begin{tabular}{@{}p{3.1cm}p{4.2cm}p{6.1cm}@{}}
+\toprule
+\textbf{Research stream} & \textbf{Representative studies} & \textbf{Key finding / limitation}\\
+\midrule
+Data-driven NWP & \citet{rasp2020weatherbench}; \citet{bi2023pangu}; \citet{lam2023graphcast} & Rival NWP skill; trained on average error, outputs are fields, not hazard events.\\
+Weather foundation models & \citet{nguyen2023climax}; \citet{bodnar2025aurora} & One encoder for many tasks; hazard detection from the representation not studied.\\
+Extreme-weather ML & \citet{ni2025uniextreme}; \citet{cho2026heatwave}; \citet{tawfeeq2026imbalance} & Better rare-event prediction; global or station based, not physics constrained, not India specific.\\
+Physics-informed ML & \citet{raissi2019pinn}; \citet{kashinath2021piml}; \citet{bugaev2026physics} & Improve consistency or short-range RMSE; effect on downstream extreme-event detection not examined.\\
+Multi-task balancing & \citet{kendall2018uncertainty}; \citet{chen2018gradnorm} & Adaptive weights for tasks of different scale; not tested for weather + physics + hazards.\\
+Observed extremes, India & \citet{pai2014imd}; \citet{rohini2016heatwaves} & Gridded rainfall and heatwave trends; provide labels and context.\\
+\bottomrule
+\end{tabular}
+\end{table}

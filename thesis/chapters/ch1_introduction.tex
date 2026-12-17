@@ -1,0 +1,47 @@
+\chapter{INTRODUCTION}
+\label{ch:intro}
+
+\section{General}
+India experiences some of the most consequential weather extremes in the world. Pre-monsoon heatwaves over the north-western and central plains and the east coast cause heat stress and mortality, and their frequency has increased in recent decades \citep{rohini2016heatwaves}. Extreme daily rainfall events during the summer monsoon have also become more frequent over central India \citep{goswami2006extreme}, and strong winds associated with monsoon onset and tropical disturbances damage infrastructure and agriculture. Early warnings a few days ahead allow authorities to prepare heat action plans and flood responses \citep{ndma2019heatwave}.
+
+Operational warnings rely on numerical weather prediction (NWP), which integrates the equations of the atmosphere on supercomputers. Over the last few years, data-driven models trained on the ERA5 reanalysis \citep{hersbach2020era5} have reached or exceeded the skill of operational NWP for medium-range forecasting at a fraction of the computational cost \citep{pathak2022fourcastnet,bi2023pangu,lam2023graphcast}. Foundation models such as ClimaX \citep{nguyen2023climax} and Aurora \citep{bodnar2025aurora} go further: they are pre-trained on heterogeneous data and fine-tuned for many downstream tasks.
+
+These models, however, are trained to minimise the average squared error of the forecast fields. This objective smooths rare extremes, and the output is a set of weather fields rather than a warning that a hazard will occur. In addition, a purely data-driven model has no explicit mechanism to keep its forecast physically consistent. Physics-informed machine learning adds physical laws as soft penalties in the loss \citep{raissi2019pinn,karniadakis2021piml,kashinath2021piml}, but whether such constraints help the detection of downstream extreme events has not been examined.
+
+\section{Motivation}
+Three observations motivate this work:
+\begin{enumerate}
+  \item A forecast system is most useful to disaster management when it states the probability of a hazard, not only the value of a field. Converting a foundation model into a hazard-warning system requires defensible event labels, dedicated detection heads and evaluation that respects class imbalance.
+  \item Physics-informed losses are usually judged by forecast error. Their effect on physical consistency throughout the atmospheric column, and on downstream tasks such as hazard detection, is rarely measured.
+  \item Sharing one encoder between weather forecasting and hazard detection (multi-task learning, \citealp{ruder2017mtl}) may help both tasks, or one task may harm the other (negative transfer). The losses of the tasks also have very different scales, which calls for adaptive loss balancing \citep{kendall2018uncertainty,chen2018gradnorm}.
+\end{enumerate}
+
+\section{Problem Statement}
+Extreme events are rare (0.9--9\,\% of grid-cell days in this study) and spatially heterogeneous, so models optimised for average error under-represent them. Existing weather foundation models output continuous fields; turning them into India-specific hazard warnings requires leakage-free event labels, hazard-specific heads and imbalance-aware evaluation against honest baselines. Physics-informed regularisation based on the hypsometric equation, which links the thickness of an atmospheric layer to its mean temperature \citep{wallace2006atmos}, can improve physical consistency, but its effect on extreme-event detection is unknown.
+
+\noindent\textbf{Research question.} Can a physics-informed regional ClimaX model be extended with hazard-specific heads to detect heatwaves, extreme winds and extreme rainfall over India 72 hours ahead, and does the physics loss improve this detection?
+
+\section{Objectives}
+\begin{enumerate}
+  \item To build a regional ClimaX forecasting pipeline over India (ERA5, 5.625\textdegree, 17 variables, 72-hour lead) with verified data integrity and forecast baselines.
+  \item To construct leakage-free labels for heatwaves, extreme winds and extreme rainfall (IMD 0.25\textdegree{} gridded rainfall), using training-period thresholds only.
+  \item To design hazard-specific prediction heads on the shared ClimaX encoder for 72-hour multi-hazard detection, retaining the weather forecasting head.
+  \item To compare single-layer and multi-layer hypsometric physics losses for forecast accuracy, physical consistency and hazard detection.
+  \item To train the weather and hazard heads jointly with adaptive loss balancing (uncertainty weighting and GradNorm) and test for positive or negative transfer.
+  \item To evaluate all models against climatology, persistence and logistic regression with PR-AUC, calibration and bootstrap confidence intervals, analyse real events, and deliver a working demonstration.
+\end{enumerate}
+
+\section{Scope of the Work}
+The study covers the Indian region on a 6\,$\times$\,6 grid at 5.625\textdegree{} (about 625\,km per cell), a single forecast lead time of 72 hours, and the years 1979--2018 of ERA5. Hazards are defined relative to the climatology of each grid box; at this resolution the labels describe box-mean extremes and are not station, flood or cyclone labels. Training was performed on free Kaggle GPUs (2\,$\times$\,NVIDIA T4), which limits model size, the number of seeds and the resolution that could be explored.
+
+\section{Contributions}
+\begin{enumerate}
+  \item A reproducible regional ClimaX pipeline over India with leakage-free multi-hazard labels, including IMD rainfall regridded conservatively to the model grid, with documented sensitivity and non-stationarity.
+  \item A multi-hazard extension of ClimaX with hazard heads on the encoder that detects extreme rainfall significantly better than logistic regression, and a calibrated ClimaX--logistic blend that is the best system for every hazard.
+  \item A multi-layer hypsometric loss with per-layer scaling that fixes the failure of the single-layer loss and makes the forecast physically consistent throughout the troposphere at no cost in accuracy.
+  \item A controlled study of joint multi-task training with capped uncertainty weighting and GradNorm, showing stable weather skill but no hazard gain over frozen heads.
+  \item Real-event case studies and a working demonstration application with a real-time mode.
+\end{enumerate}
+
+\section{Organisation of the Thesis}
+Chapter~\ref{ch:lit} reviews weather foundation models, extreme-event prediction, physics-informed learning, multi-task loss balancing and evaluation of rare events. Chapter~\ref{ch:data} describes the data and the construction of the hazard labels. Chapter~\ref{ch:method} presents the model, the physics losses, the training stages, the baselines and the evaluation protocol. Chapter~\ref{ch:results} reports and discusses the results. Chapter~\ref{ch:conclusion} summarises the work, lists the conclusions and outlines future work. The appendices describe the software, the demonstration and the hyperparameters.

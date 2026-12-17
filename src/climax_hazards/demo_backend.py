@@ -31,6 +31,7 @@ from climax_hazards import hazard_model as hm
 from climax_hazards import inspect_utils as iu
 from climax_hazards.forecast_eval import hypsometric_residuals
 from climax_hazards.joint import ADJACENT_LAYERS
+from climax_hazards.realtime import describe_box
 
 logger = logging.getLogger(__name__)
 
@@ -257,37 +258,83 @@ class DemoBackend:
         """(K, H, W) cells where each hazard is defined (heatwave: land; rainfall: IMD boxes; wind: all)."""
         return np.isfinite(self.y["test"]).any(axis=0)
 
-    def forecast_from_fields(self, x_phys: np.ndarray, target_day) -> Dict:
-        """Run the model on one externally supplied (V, H, W) input in training units (e.g. GFS via Open-Meteo)."""
+    def forecast_from_fields(self, x_phys: np.ndarray, target_day, bias=None, issue_month: Optional[int] = None) -> Dict:
+        """Run the model on one externally supplied (V, H, W) input in training units (e.g. GFS via Open-Meteo).
+
+        With ``bias`` (a ``realtime.BiasCorrection``), the systematic GFS - ERA5 difference of ``issue_month``
+        is removed from the input before the model runs, and the target month's difference is added back to
+        the weather forecast, so the forecast can be compared with GFS fields."""
         if x_phys.shape != (len(self.variables), len(self.lat), len(self.lon)) or not np.all(np.isfinite(x_phys)):
             raise ValueError(f"input must be finite with shape {(len(self.variables), len(self.lat), len(self.lon))}")
         t0 = time.time()
-        raw, w = self.predict_live(x_phys[None].astype(np.float32))
-        prob = self.calibrate(raw, "ClimaX")[0]
         target = np.datetime64(target_day, "D")
         month = int(str(target)[5:7])
+        x_in = x_phys if bias is None else bias.to_era5(x_phys, issue_month or month, self.variables)
+        raw, w = self.predict_live(x_in[None].astype(np.float32))
+        w0 = w[0] if bias is None else bias.to_gfs(w[0], month, self.variables)
+        prob = self.calibrate(raw, "ClimaX")[0]
         applicable = {h: (month in self.HEATWAVE_MONTHS) if h == "heatwave" else True for h in self.hazards}
         defined = self.defined_cells()
         prob = np.where(defined, prob, np.nan)
         alerts = np.stack([(prob[k] >= self.thresholds[h]) & defined[k] & applicable[h] for k, h in enumerate(self.hazards)])
-        return {"prob": prob, "alerts": alerts, "applicable": applicable, "weather_pred": self._fields(w[0]),
-                "weather_input": self._fields(x_phys), "seconds": time.time() - t0}
+        return {"prob": prob, "alerts": alerts, "applicable": applicable, "weather_pred": self._fields(w0),
+                "weather_input": self._fields(x_phys), "seconds": time.time() - t0, "corrected": bias is not None}
 
-    def realtime_skill(self, X_days: np.ndarray, variables: Sequence[str]) -> pd.DataFrame:
+    def corrected_series(self, X_days: np.ndarray, issue_months: Sequence[int], target_months: Sequence[int], bias) -> np.ndarray:
+        """Corrected weather forecasts (GFS space) issued on every day of a consecutive daily series.
+
+        ``X_days`` (N, V, H, W) are GFS analyses at 00 UTC of consecutive days; ``issue_months`` and
+        ``target_months`` the calendar months of each day and of the day ``lead`` days later. Pipeline per
+        issue day n: input bias -> model -> bias back -> regression MOS (today's analysis as the persistence
+        predictor) -> decaying-average bias from forecasts already verified on day n.
+        Returns (N, V, H, W): row n is the forecast issued on day n for day n + lead."""
+        from climax_hazards import realtime as R
+
+        L = self.cfg.lead_days
+        X = X_days.astype(np.float32)
+        if not len(issue_months) == len(target_months) == len(X):
+            raise ValueError("one issue and one target month per day")
+        Xc = np.stack([bias.to_era5(X[n], issue_months[n], self.variables) for n in range(len(X))])
+        _, W = self.predict_live(Xc)
+        W = np.stack([bias.regress(bias.to_gfs(W[n], target_months[n], self.variables), X[n], target_months[n])
+                      for n in range(len(W))])
+        if bias.alpha:
+            W = R.decaying_average(W, X, L, bias.alpha)
+        return W
+
+    def realtime_skill(self, X_days: np.ndarray, variables: Sequence[str], bias=None, months: Optional[Sequence[int]] = None,
+                       score_last: Optional[int] = None) -> pd.DataFrame:
         """Latitude-weighted RMSE of 3-day forecasts from consecutive daily inputs ``X_days`` (N, V, H, W),
-        verified against the input of 3 days later (the analysis of what happened), vs persistence."""
+        verified against the input of 3 days later (the analysis of what happened), vs persistence.
+
+        With ``bias`` and the calendar month of every day in ``months``, also scores the corrected forecast
+        (``corrected_series``). ``score_last`` scores only the last forecasts (the earlier days then serve as
+        warm-up for the decaying-average correction)."""
         L = self.cfg.lead_days
         if len(X_days) <= L:
             raise ValueError("need more days than the lead time")
-        _, W = self.predict_live(X_days[:-L].astype(np.float32))
-        T, P = X_days[L:], X_days[:-L]
+        X = X_days.astype(np.float32)
+        _, W = self.predict_live(X[:-L])
+        T, P = X[L:], X[:-L]
+        Wc = None
+        if bias is not None:
+            if months is None or len(months) != len(X):
+                raise ValueError("months must give the calendar month of every day")
+            target_months = list(months[L:]) + [months[-1]] * L      # the last L forecasts are not scored
+            Wc = self.corrected_series(X, list(months), target_months, bias)[:-L]
+        S = slice(-score_last, None) if score_last else slice(None)
         w = np.cos(np.deg2rad(self.lat))[:, None] * np.ones((len(self.lat), len(self.lon)))
         rmse = lambda a: float(np.sqrt((w * a ** 2).sum((-2, -1)).mean() / w.sum()))
         rows = []
         for v in variables:
             i = self.variables.index(v)
-            c, p = rmse(W[:, i] - T[:, i]), rmse(P[:, i] - T[:, i])
-            rows.append({"variable": v, "ClimaX": c, "persistence": p, "improvement_%": 100 * (1 - c / p), "forecasts": len(T)})
+            c, p = rmse(W[S, i] - T[S, i]), rmse(P[S, i] - T[S, i])
+            row = {"variable": v, "ClimaX": c, "persistence": p, "improvement_%": 100 * (1 - c / p)}
+            if Wc is not None:
+                cc = rmse(Wc[S, i] - T[S, i])
+                row.update({"ClimaX corrected": cc, "improvement corrected_%": 100 * (1 - cc / p)})
+            row["forecasts"] = len(T[S])
+            rows.append(row)
         return pd.DataFrame(rows)
 
     def alert_table(self, fc: Forecast) -> pd.DataFrame:
@@ -295,9 +342,9 @@ class DemoBackend:
         for k, h in enumerate(fc.hazards):
             for i, j in zip(*np.nonzero(fc.alerts[k])):
                 o = fc.observed[k, i, j]
-                rows.append({"hazard": h, "lat": float(self.lat[i]), "lon": float(self.lon[j]), "probability": float(fc.prob[k, i, j]),
+                rows.append({"hazard": h, **describe_box(i, j, self.lat, self.lon), "probability": float(fc.prob[k, i, j]),
                              "threshold": fc.thresholds[h], "observed": "event" if o == 1 else "no event"})
-        return pd.DataFrame(rows, columns=["hazard", "lat", "lon", "probability", "threshold", "observed"])
+        return pd.DataFrame(rows, columns=["hazard", "region", "cities", "box", "probability", "threshold", "observed"])
 
     def verification(self, fc: Forecast) -> pd.DataFrame:
         """Per hazard: hits, misses, false alarms of the alerts against the observed labels of the target day."""

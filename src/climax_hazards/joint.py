@@ -47,14 +47,19 @@ class SplitData:
     """One split held in memory as normalised hourly fields, plus forecast pairs and hazard targets."""
 
     def __init__(self, data_dir, split: str, variables: Sequence[str], mean: np.ndarray, std: np.ndarray,
-                 lead: int, labelsets: Optional[Dict[str, L.LabelSet]] = None, dtype=np.float32):
+                 lead: int, labelsets: Optional[Dict[str, L.LabelSet]] = None, dtype=np.float32,
+                 years: Optional[Sequence[int]] = None):
         xs, ts = [], []
         for f in shard_files(data_dir, split):
             y, k = map(int, SHARD_RE.match(f.name).groups())
+            if years is not None and y not in years:
+                continue
             with np.load(f) as d:
                 arr = np.concatenate([d[v] for v in variables], axis=1).astype(np.float32)
             xs.append(((arr - mean) / std).astype(dtype))
             ts.append(shard_timestamps(y, k, arr.shape[0]).astype("datetime64[h]"))
+        if not ts:
+            raise ValueError(f"no {split} shards for years {years}")
         self.times = np.concatenate(ts)
         order = np.argsort(self.times)
         self.times = self.times[order]
@@ -310,3 +315,77 @@ def load_climax_state(net, ckpt_state: Dict) -> None:
     """Strict load of the ``net.`` part of a Lightning state dict (fails loudly on any mismatch)."""
     sd = {k[len("net."):]: v for k, v in ckpt_state.items() if k.startswith("net.")}
     net.load_state_dict(sd, strict=True)
+
+
+# ClimaX 5.625 deg pretraining variable order (configs/pretrain_climax.yaml); the global checkpoint's per-variable
+# weights (token embeddings, variable embedding, prediction-head rows) follow this order.
+PRETRAIN_VARS_5625 = (
+    ["land_sea_mask", "orography", "lattitude", "2m_temperature", "10m_u_component_of_wind", "10m_v_component_of_wind"]
+    + [f"{q}_{lv}" for q in ("geopotential", "u_component_of_wind", "v_component_of_wind", "temperature",
+                              "relative_humidity", "specific_humidity") for lv in (50, 250, 500, 600, 700, 850, 925)])
+GLOBAL_LAT0_5625, GLOBAL_LON0_5625, GLOBAL_RES_5625 = -87.1875, 0.0, 5.625   # pretraining grid: 32 x 64, south first
+
+
+def _sample_grid(grid: torch.Tensor, rows: np.ndarray, cols: np.ndarray) -> torch.Tensor:
+    """Bilinear sample of a (H, W, D) grid at fractional (row, col) positions -> (len(rows), len(cols), D)."""
+    H, W, _ = grid.shape
+    out = torch.empty(len(rows), len(cols), grid.shape[-1], dtype=grid.dtype)
+    for a, r in enumerate(rows):
+        r0 = int(np.clip(np.floor(r), 0, H - 2)); fr = float(r - r0)
+        for b, c in enumerate(cols):
+            c0 = int(np.floor(c)) % W; c1 = (c0 + 1) % W; fc = float(c - np.floor(c))   # longitude wraps around
+            out[a, b] = ((1 - fr) * (1 - fc) * grid[r0, c0] + (1 - fr) * fc * grid[r0, c1]
+                         + fr * (1 - fc) * grid[r0 + 1, c0] + fr * fc * grid[r0 + 1, c1])
+    return out
+
+
+def load_global_pretrained(net, ckpt_state: Dict, lat: np.ndarray, lon: np.ndarray,
+                           pretrain_vars: Sequence[str] = PRETRAIN_VARS_5625, global_tokens=(16, 32)) -> Dict:
+    """Initialise a regional ClimaX from the global 5.625 deg pretrained checkpoint (CMIP6 only, no ERA5).
+
+    * per-variable weights are matched **by name** (token embeddings, variable embedding, prediction-head rows);
+    * the positional embedding is the global one **sampled at the regional patch centres** (bilinear on the global
+      token grid), so every regional token keeps the embedding of its real location;
+    * everything else (ViT blocks, aggregation, lead-time embedding, decoder) is copied unchanged.
+    Returns a report; raises if any regional variable is missing from the pretraining set or a shape mismatches.
+    """
+    sd = {k[len("net."):].replace("channel", "var"): v for k, v in ckpt_state.items() if k.startswith("net.")}
+    own = net.state_dict()
+    p = net.patch_size
+    missing_vars = [v for v in net.default_vars if v not in pretrain_vars]
+    if missing_vars:
+        raise ValueError(f"variables not in the pretraining set: {missing_vars}")
+    idx = [list(pretrain_vars).index(v) for v in net.default_vars]
+    out = {}
+    for k, v in sd.items():
+        if k.startswith("token_embeds."):
+            part = k.split(".")
+            i = int(part[1])
+            if i in idx:
+                out[".".join(["token_embeds", str(idx.index(i))] + part[2:])] = v
+        elif k == "var_embed":
+            out[k] = v[:, idx]
+        elif k == "pos_embed":
+            gh, gw = global_tokens
+            grid = v.reshape(gh, gw, -1)
+            # centre of each regional 2x2 patch, in global token coordinates (pixel centre i -> token (i + 0.5) / p - 0.5)
+            dlat = float(np.diff(lat).mean())
+            pix_r = (lat - GLOBAL_LAT0_5625) / GLOBAL_RES_5625
+            pix_c = (lon - GLOBAL_LON0_5625) / GLOBAL_RES_5625
+            tr = np.array([(pix_r[2 * t] + pix_r[2 * t + 1]) / 2 for t in range(len(lat) // p)])
+            tc = np.array([(pix_c[2 * t] + pix_c[2 * t + 1]) / 2 for t in range(len(lon) // p)])
+            tr, tc = (tr + 0.5) / p - 0.5, (tc + 0.5) / p - 0.5
+            if dlat <= 0:
+                raise ValueError("regional latitudes must be ascending (south first)")
+            out[k] = _sample_grid(grid, tr, tc).reshape(1, -1, grid.shape[-1])
+        elif k.startswith("head.") and k.endswith(("weight", "bias")) and v.shape[0] == len(pretrain_vars) * p * p:
+            rows = [pp * len(pretrain_vars) + i for pp in range(p * p) for i in idx]
+            out[k] = v[rows]
+        else:
+            out[k] = v
+    bad = {k: (tuple(out[k].shape), tuple(own[k].shape)) for k in out if k in own and out[k].shape != own[k].shape}
+    if bad:
+        raise ValueError(f"shape mismatch after remapping: {bad}")
+    res = net.load_state_dict({k: v for k, v in out.items() if k in own}, strict=False)
+    return {"missing": list(res.missing_keys), "unexpected": [k for k in out if k not in own],
+            "copied": len([k for k in out if k in own]), "variables_mapped": dict(zip(net.default_vars, idx))}

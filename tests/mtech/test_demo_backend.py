@@ -37,6 +37,7 @@ def test_saved_mode_forecast_and_tables(backend):
     assert (v["hits"] + v["false alarms"] == v["alerts"]).all()
     t = backend.alert_table(fc)
     assert len(t) == int(fc.alerts.sum()) and (t["probability"] >= t["threshold"]).all()
+    assert t["region"].str.len().gt(0).all() and t["box"].str.contains("N, ").all()
 
 
 @needs_data
@@ -100,3 +101,44 @@ def test_realtime_path_equals_validated_path(backend):
         backend.forecast_from_fields(x * np.nan, d)
     sk = backend.realtime_skill(backend.x_phys[:10], ["geopotential_500"])
     assert sk.loc[0, "forecasts"] == 7 and sk.loc[0, "ClimaX"] < sk.loc[0, "persistence"]
+
+
+@needs_data
+@pytest.mark.skipif(not os.path.exists(os.path.join(REPO, "outputs/kaggle_v3/stageA/A_multi_s0/best_encoder.ckpt")),
+                    reason="checkpoints not present")
+def test_zero_bias_correction_changes_nothing(backend):
+    pytest.importorskip("timm")
+    from climax_hazards import realtime as R
+
+    d = np.datetime64("2015-05-22")
+    x = backend.x_phys[backend._day_index[d]]
+    zero = R.BiasCorrection(np.zeros((12, len(backend.variables), 6, 6), np.float32), backend.variables,
+                            {v: "none" for v in backend.variables})
+    a = backend.forecast_from_fields(x, d + np.timedelta64(3, "D"))
+    c = backend.forecast_from_fields(x, d + np.timedelta64(3, "D"), bias=zero, issue_month=5)
+    assert c["corrected"] and not a["corrected"]
+    assert np.allclose(a["prob"], c["prob"], equal_nan=True)
+    assert all(np.allclose(a["weather_pred"][v], c["weather_pred"][v]) for v in a["weather_pred"])
+    sk = backend.realtime_skill(backend.x_phys[:8], ["2m_temperature"], bias=zero, months=[1] * 8)
+    assert abs(sk.loc[0, "ClimaX"] - sk.loc[0, "ClimaX corrected"]) < 1e-4
+
+
+@needs_data
+@pytest.mark.skipif(not os.path.exists(os.path.join(REPO, "outputs/kaggle_v3/stageA/A_multi_s0/best_encoder.ckpt")),
+                    reason="checkpoints not present")
+def test_explanation_of_a_real_hit(backend, tmp_path):
+    """The explained probability equals the displayed one; attributions add up; occlusion broadly agrees."""
+    pytest.importorskip("timm")
+    from climax_hazards.explain import HazardExplainer, deletion_check, rank_agreement
+
+    fc = backend.forecast("2015-05-22", live=True)
+    k = backend.hazards.index("heatwave")
+    i, j = [(int(a), int(c)) for a, c in zip(*np.nonzero(fc.alerts[k] & (fc.observed[k] == 1)))][0]
+    ex = HazardExplainer(backend)
+    x = backend.x_phys[backend._day_index[np.datetime64("2015-05-22")]]
+    r = ex.explain(x, 5, "heatwave", i, j, steps=16)
+    assert abs(r["p"] - fc.prob[k, i, j]) < 1e-3                       # same probability as the demo shows
+    assert r["p"] > r["p_base"] and abs(r["gap"]) < 0.25 * (r["p"] - r["p_base"])
+    assert rank_agreement(r["table"]["contribution"], r["table"]["occlusion_drop"]) > 0.5
+    d = deletion_check(ex, r, x, 5, "heatwave", i, j, n_random=5)
+    assert d["drop_top"] > d["drop_random"]

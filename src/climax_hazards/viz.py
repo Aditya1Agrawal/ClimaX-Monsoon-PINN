@@ -56,3 +56,41 @@ def draw_map(ax, field, lat, lon, cmap, vmin, vmax, annotate=True, fmt="{:.2f}",
     for s in ax.spines.values():
         s.set_visible(False)
     return im
+
+
+GROUP_COLORS = {"surface temperature": "#8f330f", "temperature (levels)": "#eb6834",
+                "geopotential (levels)": "#2a78d6", "surface wind": "#1baf7a"}
+
+
+def explanation_figure(res: dict, lat, lon, i: int, j: int, title: str, top: int = 10):
+    """Three panels for one explained warning: per-variable contributions (bars, occlusion as dots), where the
+    evidence came from (attribution summed over variables, per box), and the map of the top variable.
+    ``res`` is ``HazardExplainer.explain`` output; values are shown in percentage points of probability."""
+    apply_style()
+    tab = res["table"].head(top).iloc[::-1]
+    fig, ax = plt.subplots(1, 3, figsize=(13, 3.9), constrained_layout=True, gridspec_kw={"width_ratios": [1.25, 1, 1]})
+    y = np.arange(len(tab))
+    ax[0].barh(y, tab["contribution"] * 100, color=[GROUP_COLORS[g] for g in tab["group"]])
+    if "occlusion_drop" in tab:
+        ax[0].scatter(tab["occlusion_drop"] * 100, y, s=14, color=TEXT, zorder=3, label="occlusion check")
+    ax[0].set_yticks(y, tab["name"])
+    ax[0].axvline(0, color=MUTED, lw=0.8)
+    ax[0].set_xlabel("contribution (percentage points)")
+    ax[0].set_title("Which variables")
+    ax[0].grid(axis="x", color=GRID, lw=0.6)
+    for g, c in GROUP_COLORS.items():
+        ax[0].bar(0, 0, color=c, label=g)
+    ax[0].legend(loc="lower right", fontsize=7, frameon=False)
+    m = res["map"] * 100
+    v = max(float(np.abs(m).max()), 1e-6)
+    draw_map(ax[1], m, lat, lon, DIV, -v, v, fmt="{:+.1f}", outline=[(i, j)])
+    ax[1].set_title("Where (all variables)")
+    pos = res["table"][res["table"]["contribution"] > 0]
+    top_var = (pos if len(pos) else res["table"]).iloc[0]          # strongest variable that pushed the warning up
+    vi = res["variables"].index(top_var["variable"])
+    mt = res["attr"][vi] * 100
+    vt = max(float(np.abs(mt).max()), 1e-6)
+    draw_map(ax[2], mt, lat, lon, DIV, -vt, vt, fmt="{:+.1f}", outline=[(i, j)])
+    ax[2].set_title(f"Where: {top_var['name']}\n(strongest variable pushing the warning up)")
+    fig.suptitle(title, fontsize=10, fontweight="bold")
+    return fig

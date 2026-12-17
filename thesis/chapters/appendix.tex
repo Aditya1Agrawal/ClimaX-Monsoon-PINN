@@ -1,0 +1,71 @@
+\chapter{SOFTWARE AND REPRODUCIBILITY}
+\label{app:software}
+
+The code is in the branch \path{mtech-extreme-events} of the project repository. Table~\ref{tab:software} lists the main components.
+
+\begin{table}[H]
+\centering
+\caption{Main software components}
+\label{tab:software}
+\small
+\begin{tabular}{@{}p{5.6cm}p{7.8cm}@{}}
+\toprule
+\textbf{Component} & \textbf{Purpose}\\
+\midrule
+\path{src/climax_hazards/labels.py}, \path{precip.py} & Hazard labels; IMD reader and conservative regridding\\
+\path{src/climax_hazards/hazard_model.py} & Hazard heads, metrics, logistic baseline, block bootstrap\\
+\path{src/climax_hazards/joint.py} & Joint model, uncertainty weighting, GradNorm, single- and multi-layer physics losses\\
+\path{src/climax_hazards/analysis.py} & Calibration, reliability, skill maps, blending, case studies\\
+\path{scripts/mtech/build_regional_dataset.py} & Regional 6\,$\times$\,6 data set from the raw WeatherBench files\\
+\path{scripts/mtech/train_joint.py} & Stage A and Stage C training\\
+\path{scripts/mtech/run_hazard_experiment.py} & Frozen heads, baselines and bootstrap (Stage B)\\
+\path{notebooks/} & Kaggle notebooks: data inspection, labels, base training, hazard heads, joint v1, staged v2, multi-layer v3, analysis\\
+\path{demo/} & Demonstration application (Appendix~\ref{app:demo})\\
+\path{tests/mtech/} & 55 unit and integration tests\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Every Kaggle run records the commit it used, and its outputs are stored under \path{docs/mtech/results/}. Data sets and checkpoints are not stored in the repository; the data set is described by an MD5 manifest.
+
+\chapter{DEMONSTRATION APPLICATION}
+\label{app:demo}
+
+The demonstration is a Streamlit web application that runs locally on a CPU. On start-up it loads the test data, the three multi-layer encoders with their hazard heads and one no-physics encoder (about one minute); each forecast then takes under one second. Its tabs are:
+\begin{enumerate}
+  \item \textbf{Hazard warning:} observed labels, ClimaX and logistic probabilities for the target day, alerts and their verification.
+  \item \textbf{Weather forecast:} input, forecast, ERA5 truth and error maps with RMSE against persistence.
+  \item \textbf{Physics check:} hypsometric error per layer for the forecast and for the whole test period.
+  \item \textbf{Event replay:} day-by-day probabilities through the case studies, with an animation.
+  \item \textbf{Today (live data):} experimental forecast from the current GFS analysis, compared with the GFS forecast or, for past issue days, with the analysis; includes a four-week verification table and a log of the forecasts.
+  \item \textbf{Validated results} and \textbf{About}: the test results and the description of the method.
+\end{enumerate}
+A test confirms that live inference reproduces the stored Kaggle probabilities, and that the real-time path gives the same probabilities as the validated path on the same input.
+
+\chapter{HYPERPARAMETERS}
+\label{app:hyper}
+
+\begin{table}[H]
+\centering
+\caption{Training hyperparameters}
+\label{tab:hyper}
+\small
+\begin{tabular}{@{}p{4.6cm}p{8.8cm}@{}}
+\toprule
+\textbf{Setting} & \textbf{Value}\\
+\midrule
+Encoder & ClimaX, patch 2, embedding 1\,024, depth 8, 16 heads, decoder depth 2, 107.26 M parameters\\
+Base encoder training & AdamW, lr $5\times10^{-4}$, $\beta=(0.9,0.99)$, weight decay $10^{-5}$, warm-up 10\,000 steps, cosine decay, batch $2\times32$, 20 epochs, seed 42\\
+Hazard heads (frozen) & MLP 1\,024--256--4 per token, dropout 0.1, AdamW lr $10^{-3}$, weight decay $10^{-4}$, batch 256, $\le$ 40 epochs, patience 8, positive weight capped at 50, 3 seeds\\
+Joint / Stage A, C & 65\,536 pairs per epoch, batch 128, warm-up 500 steps, cosine decay to 2\,\%, gradient clipping 1.0, fp16\\
+Learning rates & encoder $10^{-4}$ (v1, Stage A), $3\times10^{-5}$ (Stage C); heads $5\times10^{-4}$; task weights $10^{-2}$\\
+Stage A & 10 epochs, patience 3, selection on validation weather MSE, 3 seeds\\
+Stage C & 15 epochs, patience 5, head dropout 0.3, head weight decay $10^{-3}$, hazard batch 64 (00 UTC), weather tolerance 1\,\%\\
+Uncertainty weighting & $s_i \in [-6, 6]$; hazard weights capped at 2\\
+GradNorm & $\alpha = 1.5$, weight floor 0.05, shared layer: last MLP of the last encoder block\\
+Single-layer physics & 500--850\,hPa, scale 18\,m\\
+Multi-layer physics & six adjacent layers, scale = starting residual RMS on 4\,096 training samples (floor 0.5\,m)\\
+Evaluation & paired block bootstrap, 7-day blocks, 1\,000 resamples; calibration and thresholds on 2011--2014\\
+\bottomrule
+\end{tabular}
+\end{table}

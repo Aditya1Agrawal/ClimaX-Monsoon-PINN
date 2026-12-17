@@ -1,0 +1,43 @@
+% Abbreviations (Annexure 8) and Notations (Annexure 9)
+\frontheading{ABBREVIATIONS}
+\begin{tabular}{@{}p{3cm}p{10.5cm}@{}}
+ACC & Anomaly Correlation Coefficient\\
+CI & Confidence Interval\\
+CPU / GPU & Central / Graphics Processing Unit\\
+ECE & Expected Calibration Error\\
+ERA5 & ECMWF Reanalysis, fifth generation\\
+ETCCDI & Expert Team on Climate Change Detection and Indices\\
+GFS & Global Forecast System (NOAA)\\
+hPa & Hectopascal\\
+IMD & India Meteorological Department\\
+MLP & Multi-Layer Perceptron\\
+MSE & Mean Squared Error\\
+NWP & Numerical Weather Prediction\\
+PINN & Physics-Informed Neural Network\\
+PR-AUC & Area under the Precision--Recall Curve\\
+RMSE & Root Mean Squared Error\\
+ROC-AUC & Area under the Receiver Operating Characteristic Curve\\
+UTC & Coordinated Universal Time\\
+ViT & Vision Transformer\\
+\end{tabular}
+
+\chapter*{NOTATIONS}
+\addcontentsline{toc}{chapter}{NOTATIONS}
+\begin{tabular}{@{}p{3cm}p{10.5cm}@{}}
+$\Phi_p$ & Geopotential at pressure level $p$ (m$^2$\,s$^{-2}$)\\
+$T_p$ & Air temperature at pressure level $p$ (K)\\
+$\bar{T}$ & Layer-mean temperature (K)\\
+$g$ & Standard gravity, 9.80665 m\,s$^{-2}$\\
+$R_d$ & Specific gas constant of dry air, 287.05 J\,kg$^{-1}$\,K$^{-1}$\\
+$R_k$ & Hypsometric residual of layer $k$ (m)\\
+$s_k$ & Per-layer scale of the multi-layer physics loss (m)\\
+$\mathcal{L}_i$ & Loss of task $i$\\
+$\sigma_i,\ s_i$ & Task uncertainty and its logarithm $s_i=\log\sigma_i^2$\\
+$w_i$ & Task weight (GradNorm)\\
+$\alpha$ & GradNorm restoring-force exponent\\
+$\lambda$ & Weight of the single-layer physics loss\\
+$p$ & Predicted event probability\\
+$y$ & Observed event label (1 = event, 0 = no event)\\
+$\pi$ & Event prevalence (base rate)\\
+$D$ & Forecast issue day (input at 00 UTC); the target is day $D+3$\\
+\end{tabular}

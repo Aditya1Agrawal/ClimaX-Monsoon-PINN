@@ -1,0 +1,106 @@
+\chapter{DATA AND HAZARD LABELS}
+\label{ch:data}
+
+\section{General}
+This chapter describes the input data, the study region and the data splits, and the construction of leakage-free labels for the three hazards.
+
+\section{ERA5 Data}
+The inputs are ERA5 reanalysis fields \citep{hersbach2020era5} from the WeatherBench archive at 5.625\textdegree{} resolution \citep{rasp2020weatherbench}, hourly from 1979 to 2018. Seventeen variables are used (Table~\ref{tab:vars}): 2\,m temperature, the two 10\,m wind components, and temperature and geopotential at seven pressure levels. The data set contains no humidity and no precipitation, so rainfall labels come from an independent observational source (Section~\ref{sec:rain}).
+
+\begin{table}[H]
+\centering
+\caption{Input variables (ERA5, WeatherBench 5.625\textdegree)}
+\label{tab:vars}
+\begin{tabular}{@{}lll@{}}
+\toprule
+\textbf{Variable} & \textbf{Levels} & \textbf{Units}\\
+\midrule
+2\,m temperature (t2m) & surface & K\\
+10\,m zonal wind (u10) & surface & m\,s$^{-1}$\\
+10\,m meridional wind (v10) & surface & m\,s$^{-1}$\\
+Temperature ($T$) & 50, 250, 500, 600, 700, 850, 925\,hPa & K\\
+Geopotential ($\Phi$) & 50, 250, 500, 600, 700, 850, 925\,hPa & m$^2$\,s$^{-2}$\\
+\midrule
+\multicolumn{3}{@{}l}{Total: 17 variables on a 6\,$\times$\,6 grid, hourly, 1979--2018}\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+The regional data are stored in shards of 1\,095 hourly steps, eight per year; every year is truncated to 8\,760 hours, so 31 December of leap years is missing. Because the shards store no timestamps, a timestamp function was written and verified against the raw NetCDF files for 1979, 2010 and 2016.
+
+\section{Study Region}
+The region is a 6\,$\times$\,6 grid of 5.625\textdegree{} cells (Table~\ref{tab:grid}), which covers India together with parts of Pakistan, Nepal, Bangladesh, Tibet, Myanmar and the surrounding seas. The data set was built from the raw WeatherBench files; it is described by an MD5 manifest, and the copy used for training on Kaggle was verified to be byte-identical to it. Orography and the land--sea mask are taken from the WeatherBench constants and are used only to define the hazard labels.
+
+\begin{table}[H]
+\centering
+\caption{Regional grid}
+\label{tab:grid}
+\begin{tabular}{@{}ll@{}}
+\toprule
+\textbf{Property} & \textbf{Value}\\
+\midrule
+Latitudes & 8.4375--36.5625\textdegree N (6 rows)\\
+Longitudes & 67.5--95.625\textdegree E (6 columns)\\
+Cell size & 5.625\textdegree{} ($\approx$ 625\,km)\\
+Land cells (land fraction $\ge 0.5$) & 23 of 36\\
+Cells with IMD rainfall coverage $\ge$ 50\,\% & 9 of 36\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\section{Data Splits and Normalisation}
+The splits are chronological and disjoint: training 1979--2010 (280\,320 hours), validation 2011--2014 and test 2015--2018. Normalisation statistics (mean and standard deviation per variable) are computed from the training years only. Forecast pairs $(t, t+72\,\mathrm{h})$ are formed within one split, so no target lies in another split. The test years are used only for the final evaluation; all model selection, calibration, blending weights and alert thresholds use the validation years.
+
+\section{Hazard Labels}
+\label{sec:labels}
+\subsection{Common Rules}
+\begin{itemize}
+  \item \textbf{Daily values} are built from the 24 hourly values of a UTC day; a day with any missing hour is undefined.
+  \item \textbf{Thresholds} are computed on the training years only and applied unchanged to validation and test, so labels contain no future information.
+  \item \textbf{Undefined labels} (missing days, out-of-season days, sea cells for heatwaves, spells truncated by a split edge) are stored as missing and are never counted as non-events.
+  \item \textbf{Spatial unit} is the 5.625\textdegree{} grid box; an extreme is extreme for that box.
+\end{itemize}
+
+\subsection{Heatwave}
+Following the percentile-and-duration approach of \citet{perkins2013heatwaves}, a heatwave day is a day on which the daily maximum 2\,m temperature exceeds the 90th percentile of training-period values for that calendar day ($\pm$7-day window) on at least three consecutive days. Only land cells (land fraction $\ge 0.5$; 23 of 36 cells) and the hot season March--June are labelled; outside this window the label is undefined. An IMD-style label (absolute temperature and departure criteria, \citealp{ndma2019heatwave}) was also computed for comparison but is too rare at grid scale to be the primary target (0.9\,\% of land cell-days).
+
+\subsection{Extreme Wind}
+Wind speed is $\sqrt{u_{10}^2 + v_{10}^2}$ at each hour. A cell-day is an extreme-wind event when its daily maximum exceeds the 99th percentile of the training-period daily maxima of that cell. These are anomalously strong box-mean winds, not gust or cyclone labels.
+
+\subsection{Extreme Rainfall}
+\label{sec:rain}
+Rainfall comes from the IMD 0.25\textdegree{} gridded daily rainfall \citep{pai2014imd} for 1979--2018. Each 5.625\textdegree{} box value is the area-conservative average of the IMD cells it contains,
+\begin{equation}
+P_{\mathrm{box}} = \frac{\sum_j a_j \cos\varphi_j\, P_j}{\sum_j a_j \cos\varphi_j},
+\end{equation}
+where $a_j$ is the overlap fraction and $\varphi_j$ the latitude of IMD cell $j$. Boxes whose valid area coverage is below 50\,\% are undefined, which leaves 9 boxes over central, northern and north-eastern India. Following the ETCCDI R95p convention \citep{zhang2011etccdi}, an event is a day whose box rainfall exceeds the 95th percentile of training-period wet days ($\ge$ 1\,mm); the thresholds are 14--30\,mm\,day$^{-1}$. The IMD station categories of heavy rainfall (64.5\,mm\,day$^{-1}$) almost never occur in box means and cannot be used at this resolution.
+
+\subsection{Measured Prevalence}
+Table~\ref{tab:prev} gives the event rates and Figure~\ref{fig:labels} their spatial and seasonal distribution. The heatwave rate rises from 5.3\,\% in training to 9.2\,\% in the test years because fixed 1979--2010 thresholds meet a warmer climate; this non-stationarity is real, not leakage, and is the reason threshold-free metrics are used. Wind and rainfall rates are stable. The imbalance ranges from about 1:10 (heatwave) to 1:100 (wind).
+
+\begin{table}[H]
+\centering
+\caption{Event prevalence (\% of valid cell-days)}
+\label{tab:prev}
+\small
+\begin{tabular}{@{}lccc@{}}
+\toprule
+\textbf{Label} & \textbf{Train 1979--2010} & \textbf{Val 2011--14} & \textbf{Test 2015--18}\\
+\midrule
+Heatwave (percentile, MAMJ, land) & 5.33 & 6.53 & 9.17\\
+Heatwave (IMD-style, comparison) & 0.89 & 0.69 & 0.95\\
+Extreme wind (p99) & 1.00 & 0.83 & 0.90\\
+Extreme rainfall (IMD, p95 wet days) & 2.01 & 2.05 & 1.79\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=\textwidth]{label_maps_and_seasonality}
+\caption{Hazard labels: event-day frequency per cell in the training years (top) and seasonal cycle of prevalence in each split (bottom)}
+\label{fig:labels}
+\end{figure}
+
+\section{Forecast Target Alignment}
+The forecast task is defined as follows: the input is the 17-variable state at 00 UTC on day $D$, and the target is the hazard label of day $D+3$, the UTC day that contains $t + 72$\,h, which is the lead time the encoder was trained for. One sample per day gives 11\,680 training, 1\,460 validation and 1\,460 test samples. Persistence baselines use only information available at issue time (Section~\ref{sec:baselines}).

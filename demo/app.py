@@ -26,6 +26,8 @@ import time  # noqa: E402
 
 from climax_hazards.analysis import nearest_cells  # noqa: E402
 from climax_hazards.viz import C_CLIMAX, C_LOGISTIC, C_REF, DIV, GRID, MUTED, NICE, OBS, SEQ, WARM, apply_style, draw_map, plt  # noqa: E402
+import location as L  # noqa: E402
+import explain_tab as E  # noqa: E402
 
 apply_style()
 st.set_page_config(page_title="ClimaX India hazard warning", layout="wide")
@@ -108,6 +110,8 @@ live = st.sidebar.toggle("Run the model live", value=have_models, disabled=not h
                          help="Off: use the predictions saved by the Kaggle run (identical numbers).")
 if not have_models:
     st.sidebar.warning("Checkpoints not found: showing saved predictions.")
+loc = L.sidebar_picker(b)
+outl = [(loc["i"], loc["j"])] if loc else None
 st.sidebar.markdown("---")
 st.sidebar.caption("ClimaX ViT (107 M parameters) fine-tuned on ERA5 5.625° over India with a multi-layer hypsometric "
                    "physics loss; frozen hazard heads. Test years 2015-2018 were never used for training or tuning.")
@@ -130,34 +134,42 @@ c3.metric("Live inference (CPU)" if fc.live else "Source", f"{fc.seconds:.2f} s"
 c4.metric("Matches Kaggle run", f"Δ {fc.max_abs_diff_vs_saved:.0e}" if fc.max_abs_diff_vs_saved is not None else "n/a",
           help="Largest difference between this live forecast and the probabilities saved by the Kaggle run")
 
-tabs = st.tabs(["Hazard warning", "Weather forecast", "Physics check", "Event replay", "Today (live data)", "Validated results", "About"])
+TAB_NAMES = ["Hazard warning", "Why this warning?", "Weather forecast", "Location history", "Physics check", "Event replay",
+             "Today (live data)", "Validated results", "About"]
+tabs = dict(zip(TAB_NAMES, st.tabs(TAB_NAMES)))
 
 # ---------------- hazard warning ----------------
-with tabs[0]:
+with tabs["Hazard warning"]:
     st.subheader(f"Hazard probabilities for {fc.target_day} (issued 3 days earlier)")
+    if loc:
+        st.markdown(f"**{loc['name']}** (black box on the maps)")
+        st.dataframe(L.hazard_report(b, loc, fc.prob, fc.observed, fc.alerts), hide_index=True, use_container_width=True)
     st.caption("Probabilities are calibrated on 2011-2014. Red frame = alert (probability ≥ the threshold with the best F1 on 2011-2014). "
                "Blank cells: hazard not defined there (heatwave: land only; rainfall: IMD boxes with ≥ 50 % land coverage).")
     for k, h in enumerate(fc.hazards):
         valid = np.isfinite(fc.observed[k])
         fig, axes = plt.subplots(1, 3, figsize=(11, 3.3), constrained_layout=True)
-        draw_map(axes[0], fc.observed[k], lat, lon, OBS, 0, 1, fmt="{:.0f}")
+        draw_map(axes[0], fc.observed[k], lat, lon, OBS, 0, 1, fmt="{:.0f}", outline=outl)
         axes[0].set_title(f"{NICE[h]}: observed")
-        im = draw_map(axes[1], np.where(valid, fc.prob[k], np.nan), lat, lon, SEQ, 0, 1, alerts=fc.alerts[k])
+        im = draw_map(axes[1], np.where(valid, fc.prob[k], np.nan), lat, lon, SEQ, 0, 1, alerts=fc.alerts[k], outline=outl)
         axes[1].set_title(f"ClimaX (alert ≥ {fc.thresholds[h]:.2f})")
-        draw_map(axes[2], np.where(valid, fc.prob_logistic[k], np.nan), lat, lon, SEQ, 0, 1)
+        draw_map(axes[2], np.where(valid, fc.prob_logistic[k], np.nan), lat, lon, SEQ, 0, 1, outline=outl)
         axes[2].set_title("logistic regression baseline")
         fig.colorbar(im, ax=axes[1:], shrink=0.85, label="probability")
         st.pyplot(fig)
         plt.close(fig)
-    cA, cB = st.columns(2)
-    cA.markdown("**Verification of the alerts**")
-    cA.dataframe(b.verification(fc), hide_index=True, use_container_width=True)
-    cB.markdown("**Alert list**")
+    st.markdown("**Verification of the alerts**")
+    st.dataframe(b.verification(fc), hide_index=True, use_container_width=True)
+    st.markdown("**Alert list** (region names are approximate; the box edges are exact)")
     al = b.alert_table(fc)
-    cB.dataframe(al.round(3) if len(al) else pd.DataFrame({"": ["no alerts"]}), hide_index=True, use_container_width=True)
+    st.dataframe(al.round(3) if len(al) else pd.DataFrame({"": ["no alerts"]}), hide_index=True, use_container_width=True)
+
+# ---------------- explainability ----------------
+with tabs["Why this warning?"]:
+    E.render(b, fc, loc)
 
 # ---------------- weather ----------------
-with tabs[1]:
+with tabs["Weather forecast"]:
     st.subheader(f"72 h weather forecast for {fc.target_day} 00 UTC")
     if fc.weather_pred is None:
         st.info("Weather forecasts need live inference (turn on 'Run the model live').")
@@ -173,25 +185,38 @@ with tabs[1]:
         m1.metric("ClimaX RMSE (this forecast)", f"{rmse(pr):.2f} {unit}")
         m2.metric("Persistence RMSE", f"{rmse(x0):.2f} {unit}", help="'Tomorrow = today': the issue-day field used as the forecast")
         m3.metric("Improvement", f"{100 * (1 - rmse(pr) / rmse(x0)):.0f} %")
+        if loc:
+            i_, j_ = loc["i"], loc["j"]
+            f2 = (lambda v: f"{v:.0f}") if abs(tr[i_, j_]) >= 1000 else (lambda v: f"{v:.1f}")
+            st.markdown(f"**{loc['name']}** (box {loc['lat_c']:.1f}°N, {loc['lon_c']:.1f}°E): "
+                        f"forecast {f2(pr[i_, j_])} {unit}, actual {f2(tr[i_, j_])} {unit}, issue day {f2(x0[i_, j_])} {unit} "
+                        f"(error {pr[i_, j_] - tr[i_, j_]:+.1f} {unit}).")
         lo, hi = float(np.min([x0, pr, tr])), float(np.max([x0, pr, tr]))
         fmt = "{:.0f}" if abs(hi) >= 1000 else "{:.1f}"
         fig, axes = plt.subplots(1, 4, figsize=(14, 3.4), constrained_layout=True)
         cmap = WARM if "temperature" in var else SEQ
         for ax, f, t in zip(axes[:3], (x0, pr, tr), (f"input {fc.issue_day}", "ClimaX forecast", f"ERA5 truth {fc.target_day}")):
-            im = draw_map(ax, f, lat, lon, cmap, lo, hi, fmt=fmt)
+            im = draw_map(ax, f, lat, lon, cmap, lo, hi, fmt=fmt, outline=outl)
             ax.set_title(t)
         fig.colorbar(im, ax=axes[:3], shrink=0.85, label=unit)
         err = pr - tr
         m = float(np.max(np.abs(err))) or 1.0
-        im = draw_map(axes[3], err, lat, lon, DIV, -m, m, fmt="{:+.1f}" if m < 1000 else "{:+.0f}")
+        im = draw_map(axes[3], err, lat, lon, DIV, -m, m, fmt="{:+.1f}" if m < 1000 else "{:+.0f}", outline=outl)
         axes[3].set_title("forecast − truth")
         fig.colorbar(im, ax=axes[3], shrink=0.85, label=unit)
         st.pyplot(fig)
         plt.close(fig)
-        st.caption("Forecast = mean of the three grid-adapted encoders. Test-set RMSE over 2015-2018 is in 'Validated results'.")
+        st.caption("Forecast = mean of the three encoders. Test-set RMSE over 2015-2018 is in 'Validated results'.")
+
+# ---------------- location history ----------------
+with tabs["Location history"]:
+    if loc is None:
+        st.info("Choose a city or a latitude/longitude in the sidebar (Location) to see how the model performed there in 2015–2018.")
+    else:
+        L.history(b, loc)
 
 # ---------------- physics ----------------
-with tabs[2]:
+with tabs["Physics check"]:
     st.subheader("Is the forecast physically consistent? (hypsometric equation)")
     st.latex(r"R = \frac{\Phi_{\mathrm{top}} - \Phi_{\mathrm{bottom}}}{g} - \frac{R_d}{g}\,\bar T \,\ln\frac{p_{\mathrm{bottom}}}{p_{\mathrm{top}}}")
     st.markdown("The thickness of each pressure layer must match its mean temperature. We train on the error of $R$ "
@@ -223,18 +248,18 @@ with tabs[2]:
         d = pd.read_csv(p)
         d = d[(d.source == "model") & d.variable.str.startswith("hyps_resid")]
         t = d.groupby(["variable", "variant"]).rmse.mean().unstack("variant").rename(
-            columns={"multi": "multi-layer physics", "nophys": "no physics", "phys": "single layer (internship)"})
+            columns={"multi": "multi-layer physics", "nophys": "no physics", "phys": "single layer"})
         order = ["850_925", "700_850", "600_700", "500_600", "250_500", "50_250", "500_850"]
         t = t.loc[[f"hyps_resid_{o}" for o in order if f"hyps_resid_{o}" in t.index]]
         t.index = [v.replace("hyps_resid_", "").replace("_", "-") + " hPa" + (" (two-level T̄, old metric)" if v.endswith("500_850") else "")
                    for v in t.index]
         st.markdown("**Whole test period 2015-2018** (RMSE of the residual, m, mean of 3 seeds):")
         st.dataframe(t.round(2), use_container_width=True)
-        st.caption("The internship's single-layer loss made the lower layers much worse (×2.4 at 850-925 hPa); "
+        st.caption("The single-layer loss made the lower layers much worse (×2.4 at 850-925 hPa); "
                    "the multi-layer loss is the most consistent model in the lower troposphere at no weather cost.")
 
 # ---------------- replay ----------------
-with tabs[3]:
+with tabs["Event replay"]:
     st.subheader("Replay a real event day by day")
     rc = presets[st.selectbox("Event", list(presets), index=list(presets).index(case["title"]) if case else 0, key="replay")]
     ser = b.event(rc)
@@ -268,13 +293,13 @@ with tabs[3]:
 
 
 # ---------------- live ----------------
-with tabs[4]:
+with tabs["Today (live data)"]:
     import live_tab
 
-    live_tab.render(b, REPO, have_models and live)
+    live_tab.render(b, REPO, have_models and live, loc)
 
 # ---------------- results ----------------
-with tabs[5]:
+with tabs["Validated results"]:
     st.subheader("Validated results on the test years 2015-2018")
     p = os.path.join(REPO, "docs/mtech/results/analysis/overall_test.csv")
     if os.path.exists(p):
@@ -305,7 +330,7 @@ with tabs[5]:
             st.image(fp, caption=cap, use_container_width=True)
 
 # ---------------- about ----------------
-with tabs[6]:
+with tabs["About"]:
     st.subheader("How it works")
     st.markdown("""
 1. **Input**: ERA5 reanalysis at 00 UTC: 17 variables (2 m temperature, 10 m wind, temperature and geopotential at 7 levels) on a 6 × 6 grid (5.625°) over India.

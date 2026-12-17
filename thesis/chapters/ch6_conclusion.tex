@@ -1,0 +1,27 @@
+\chapter{SUMMARY AND CONCLUSIONS}
+\label{ch:conclusion}
+
+\section{Summary}
+This work developed a physics-informed regional ClimaX model over India into a multi-hazard early-warning system for heatwaves, extreme winds and extreme rainfall three days ahead. A regional pipeline on a 6\,$\times$\,6 grid of ERA5 data was built and a base encoder was trained for the 72-hour forecast. Leakage-free hazard labels were constructed from ERA5 and from IMD gridded rainfall, with thresholds from the training years only. Hazard heads were added to the ClimaX encoder and studied in three stages: joint fine-tuning with uncertainty weighting, a staged design with encoder adaptation, frozen heads, capped uncertainty weighting and GradNorm, and a new multi-layer hypsometric loss. All models were compared with climatology, persistence and logistic regression on identical test samples with paired block-bootstrap confidence intervals and three seeds. The final system was calibrated, analysed on real events and packaged as a working demonstration with a real-time mode.
+
+\section{Conclusions}
+\begin{enumerate}
+  \item An adapted ClimaX encoder with frozen hazard heads detects extreme rainfall three days ahead significantly better than logistic regression on the same inputs (test PR-AUC 0.227 against 0.165, difference 0.062 [0.017, 0.116]) and far better than climatology and persistence.
+  \item A blend of calibrated ClimaX and logistic-regression probabilities, weighted on the validation years, is the best system for every hazard (PR-AUC 0.260 for heatwaves, 0.074 for extreme wind and 0.227 for extreme rainfall). Logistic regression remains the strongest single model for extreme wind at this resolution.
+  \item Raw hazard probabilities from class-weighted training are strongly over-confident; Platt scaling on the validation years makes them reliable (expected calibration error at most 0.011 and positive Brier skill for all hazards) without changing the ranking metrics.
+  \item The single-layer hypsometric loss (500--850\,hPa) did not improve the forecast and made the unconstrained lower layers markedly less consistent (2.4 times larger error at 850--925\,hPa). The proposed multi-layer loss with per-layer scaling fixes this and is the most physically consistent model below 500\,hPa, at no cost in forecast accuracy.
+  \item No physics variant improved hazard detection: with three seeds, frozen heads on physics and no-physics encoders gave the same skill within the confidence intervals. The physics loss is best understood as a consistency regulariser.
+  \item Joint multi-task fine-tuning with adaptive loss balancing kept the weather forecast stable when the hazard weights were capped or balanced by GradNorm, but it gave no hazard gain over frozen heads and reduced rainfall skill, because the encoder overfits the sparse hazard labels.
+  \item Real events confirm useful three-day warnings for the May 2015 heatwave and the 2015 Chennai floods, and show the limits of a 5.625\textdegree{} grid, which cannot resolve tropical cyclones such as Titli (2018) or coastal states such as Kerala.
+  \item The system runs on a laptop CPU in under one second per forecast and can be driven by real-time GFS data, where large-scale circulation and winds transfer well but near-surface temperature suffers from the difference between GFS and ERA5.
+\end{enumerate}
+
+\section{Scope for Future Work}
+\begin{itemize}
+  \item \textbf{Higher resolution.} Moving to 1.40625\textdegree{} or finer ERA5 grids would resolve cyclones, coastal rainfall and more IMD rainfall boxes, and make the hazards far more useful.
+  \item \textbf{Pre-trained initialisation.} Loading the pre-trained global ClimaX weights with name-aware mapping of the variable embeddings, and training several independent encoders from scratch, would separate the effect of the physics loss from that of one initial checkpoint.
+  \item \textbf{More lead times.} Forecasting at one to seven days would show how hazard skill decays with lead time and whether physical consistency matters more at longer range.
+  \item \textbf{Richer physics.} Adding humidity would allow the virtual-temperature form of the hypsometric equation, and other balances (geostrophic, thermal wind) could be added to the multi-layer loss.
+  \item \textbf{Hazard-aware architectures.} Frequency-aware modelling and physics-guided mixtures of experts could specialise parts of the model to different hazards and regimes.
+  \item \textbf{Operational adaptation.} Fine-tuning on operational analyses would remove the ERA5--GFS shift of the real-time mode, and verifying the logged real-time forecasts would provide an independent evaluation.
+\end{itemize}

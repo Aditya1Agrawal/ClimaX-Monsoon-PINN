@@ -191,3 +191,47 @@ def test_parse_layers():
     assert J.parse_layers("850-500,925-850") == ((500, 850), (850, 925))
     with pytest.raises(ValueError):
         J.parse_layers("500-500")
+
+
+def test_split_data_year_filter(tmp_path):
+    variables = ["2m_temperature"]
+    (tmp_path / "train").mkdir()
+    for y in (2008, 2009, 2010):
+        np.savez(tmp_path / "train" / f"{y}_0.npz", **{v: np.full((100, 1, 2, 2), float(y), np.float32) for v in variables})
+    mean, std = np.zeros((1, 1, 1, 1), np.float32), np.ones((1, 1, 1, 1), np.float32)
+    d = J.SplitData(tmp_path, "train", variables, mean, std, lead=24, years=[2010])
+    assert set(np.unique(d.x)) == {2010.0} and len(d) == 100 - 24
+    with pytest.raises(ValueError):
+        J.SplitData(tmp_path, "train", variables, mean, std, lead=24, years=[1990])
+
+
+def test_global_pretrained_mapped_by_name_and_location():
+    """Per-variable weights follow the variable names; the position embedding is the global one at India's location."""
+    pytest.importorskip("timm")
+    from climax.arch import ClimaX
+
+    kw = dict(patch_size=2, embed_dim=16, depth=1, decoder_depth=1, num_heads=4)
+    glob = ClimaX(list(J.PRETRAIN_VARS_5625), img_size=[32, 64], **kw)
+    with torch.no_grad():
+        glob.pos_embed.copy_(torch.arange(16 * 32, dtype=torch.float32).repeat_interleave(16).reshape(1, 512, 16))
+    sd = {"net." + k: v for k, v in glob.state_dict().items()}
+    mine = ["2m_temperature", "temperature_850", "geopotential_500"]
+    reg = ClimaX(mine, img_size=[6, 6], **kw)
+    lat = np.arange(8.4375, 40, 5.625)[:6]
+    lon = np.arange(67.5, 100, 5.625)[:6]
+    rep = J.load_global_pretrained(reg, sd, lat, lon)
+    assert rep["missing"] == [] and rep["variables_mapped"]["temperature_850"] == J.PRETRAIN_VARS_5625.index("temperature_850")
+    g = glob.state_dict()
+    r = reg.state_dict()
+    gi = J.PRETRAIN_VARS_5625.index("geopotential_500")
+    assert torch.equal(r["token_embeds.2.proj.weight"], g[f"token_embeds.{gi}.proj.weight"])
+    assert torch.equal(r["var_embed"][0, 0], g["var_embed"][0, J.PRETRAIN_VARS_5625.index("2m_temperature")])
+    head = [k for k in r if k.startswith("head.") and k.endswith("weight")][-1]
+    nv = len(J.PRETRAIN_VARS_5625)
+    assert torch.equal(r[head][3 * 3 + 1], g[head][3 * nv + J.PRETRAIN_VARS_5625.index("temperature_850")])   # patch pos 3, var 1
+    # first regional token: global pixels rows 17-18, cols 12-13 -> token coords (8.5, 6.0) -> mean of tokens (8,6), (9,6)
+    tok = lambda a, b: float(a * 32 + b)                                                             # noqa: E731
+    want = 0.5 * (tok(8, 6) + tok(9, 6))
+    assert abs(float(r["pos_embed"][0, 0, 0]) - want) < 1e-4
+    with pytest.raises(ValueError):
+        J.load_global_pretrained(ClimaX(["not_a_variable"], img_size=[6, 6], **kw), sd, lat, lon)

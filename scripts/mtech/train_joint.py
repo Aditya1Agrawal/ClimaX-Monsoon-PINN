@@ -49,6 +49,7 @@ from climax_hazards import hazard_data as hd  # noqa: E402
 from climax_hazards import hazard_model as hm  # noqa: E402
 from climax_hazards import inspect_utils as iu  # noqa: E402
 from climax_hazards import joint as J  # noqa: E402
+from climax_hazards.inspect_utils import SHARD_RE, shard_files  # noqa: E402
 
 
 def log(*a):
@@ -105,6 +106,10 @@ def parse():
     p.add_argument("--config", default="configs/regional_india.yaml")
     p.add_argument("--init_ckpt", default=None, help="checkpoint with 'net.' keys (Lightning or best_encoder.ckpt)")
     p.add_argument("--from_scratch", action="store_true")
+    p.add_argument("--pretrained_global", default=None,
+                   help="global ClimaX 5.625 deg pretrained checkpoint (path or URL; CMIP6 only): low-data experiments")
+    p.add_argument("--train_years", type=int, default=None,
+                   help="use only the last N years of the training split (low-data experiments; val/test unchanged)")
     p.add_argument("--hazards", nargs="+", default=list(hd.HAZARDS))
     p.add_argument("--no_hazards", action="store_true", help="weather (+physics) only, e.g. Stage A")
     p.add_argument("--no_physics", action="store_true", help="drop the physics task")
@@ -186,7 +191,15 @@ def main():
         labelsets = hd.build_labelsets(args.data_dir, args.imd_dir, args.hazards)
     hazards = list(labelsets)
     log("loading splits into memory ...")
-    data = {sp: J.SplitData(args.data_dir, sp, variables, mean, std, lead, labelsets or None) for sp in ("train", "val", "test")}
+    train_years = None
+    if args.train_years:
+        all_years = sorted({int(SHARD_RE.match(f.name).group(1)) for f in shard_files(args.data_dir, "train")})
+        if not 1 <= args.train_years <= len(all_years):
+            sys.exit(f"--train_years must be 1..{len(all_years)}")
+        train_years = all_years[-args.train_years:]
+        log(f"low-data run: training years {train_years[0]}-{train_years[-1]} ({len(train_years)} of {len(all_years)})")
+    data = {sp: J.SplitData(args.data_dir, sp, variables, mean, std, lead, labelsets or None,
+                            years=train_years if sp == "train" else None) for sp in ("train", "val", "test")}
     for sp, d in data.items():
         log(f"{sp}: {len(d.times)} hours, {len(d)} forecast pairs, {len(d.issue_hour_indices())} 00 UTC samples")
     train = data["train"]
@@ -201,14 +214,22 @@ def main():
 
     net = ClimaX(**net_args)
     init_meta = {"init": "scratch"}
-    if args.init_ckpt and not args.from_scratch:
+    if args.pretrained_global:
+        src = args.pretrained_global
+        ck = (torch.hub.load_state_dict_from_url(src, map_location="cpu") if src.startswith("http")
+              else torch.load(src, map_location="cpu", weights_only=False))
+        rep = J.load_global_pretrained(net, ck["state_dict"], lat, np.load(os.path.join(args.data_dir, "lon.npy")))
+        del ck
+        log(f"initialised from the global pretrained ClimaX {src}: {rep['copied']} tensors, missing {rep['missing']}")
+        init_meta = {"init": src, "init_kind": "global_pretrained_cmip6", "missing": rep["missing"]}
+    elif args.init_ckpt and not args.from_scratch:
         ck = iu.load_checkpoint(args.init_ckpt)
         J.load_climax_state(net, ck["state_dict"])
         init_meta = {"init": args.init_ckpt, "init_hparams": ck.get("hyper_parameters", {}), "init_epoch": ck.get("epoch")}
         del ck
         log("initialised from", args.init_ckpt)
     elif not args.from_scratch:
-        sys.exit("give --init_ckpt or --from_scratch")
+        sys.exit("give --init_ckpt, --pretrained_global or --from_scratch")
     model = J.JointModel(net, hazards, dropout=args.head_dropout).to(device)
 
     tasks = ["weather"] + ([] if args.no_physics else ["physics"]) + hazards

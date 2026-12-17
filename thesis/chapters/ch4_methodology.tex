@@ -1,0 +1,179 @@
+\chapter{METHODOLOGY}
+\label{ch:method}
+
+\section{General}
+Figure~\ref{fig:framework} shows the overall framework. The 17-variable atmospheric state at 00 UTC on day $D$ is encoded by the regional ClimaX transformer into nine tokens. The weather head forecasts all variables 72 hours ahead; three hazard heads predict the probability of a heatwave, extreme wind and extreme rainfall in every grid cell on day $D+3$. A hypsometric physics loss acts on the weather forecast during training. The hazard probabilities are calibrated and turned into alerts. The sections below describe each component, the training strategies, the baselines and the evaluation.
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[
+  node distance=0.45cm and 0.5cm,
+  blk/.style={draw, rounded corners=3pt, line width=0.8pt, align=center, minimum height=1.0cm, font=\small},
+  arr/.style={-{Latex[length=2.2mm]}, line width=0.8pt}]
+\node[blk, minimum width=2.4cm] (in) {ERA5 state\\00 UTC, day $D$\\$17\times6\times6$};
+\node[blk, minimum width=2.6cm, right=of in] (enc) {ClimaX encoder\\107 M parameters\\$9\times1024$ tokens};
+\node[blk, minimum width=2.6cm, right=1.0cm of enc, yshift=1.55cm] (wh) {Weather head\\17 variables, $+72$\,h};
+\node[blk, minimum width=2.6cm, right=1.0cm of enc, yshift=0.0cm] (hw) {Heatwave head};
+\node[blk, minimum width=2.6cm, below=0.3cm of hw] (ew) {Extreme-wind head};
+\node[blk, minimum width=2.6cm, below=0.3cm of ew] (er) {Extreme-rain head};
+\node[blk, minimum width=2.4cm, right=0.6cm of ew] (cal) {Calibration\\(Platt)\\$\rightarrow$ alerts};
+\node[blk, minimum width=2.6cm, above=0.4cm of wh] (phys) {Hypsometric loss\\(training only)};
+\draw[arr] (in) -- (enc);
+\draw[arr] (enc.east) -- ++(0.4,0) |- (wh.west);
+\draw[arr] (enc.east) -- ++(0.4,0) |- (hw.west);
+\draw[arr] (enc.east) -- ++(0.4,0) |- (ew.west);
+\draw[arr] (enc.east) -- ++(0.4,0) |- (er.west);
+\draw[arr] (hw.east) -- (cal.west);
+\draw[arr] (ew.east) -- (cal.west);
+\draw[arr] (er.east) -- (cal.west);
+\draw[arr, dashed] (wh.north) -- (phys.south);
+\end{tikzpicture}
+\caption{Overall framework: a shared ClimaX encoder with a weather head and three hazard heads}
+\label{fig:framework}
+\end{figure}
+
+\section{Regional ClimaX Backbone}
+ClimaX \citep{nguyen2023climax} embeds each of the 17 input variables separately into patch tokens with a patch size of 2, giving $3\times3 = 9$ tokens per variable on the $6\times6$ grid. Learnable variable embeddings identify the variables, and a cross-attention layer aggregates the 17 variable tokens at each location into one token. Positional and lead-time embeddings are added, and eight transformer blocks with embedding dimension 1\,024 and 16 attention heads process the nine tokens. The weather head, a small multi-layer perceptron (decoder depth 2), maps each token to the $2\times2$ cells of its patch for all 17 variables. The model has 107.26 million parameters, which is large for nine tokens.
+
+A base encoder was first trained from scratch for the 72-hour forecast on the training years with the AdamW optimiser \citep{loshchilov2019adamw} (learning rate $5\times10^{-4}$, $\beta=(0.9, 0.99)$, weight decay $10^{-5}$, 10\,000 warm-up steps followed by cosine decay), a batch of 32 per GPU on two GPUs, for 20 epochs, keeping the checkpoint with the lowest validation RMSE. All later stages start from this data-only base encoder. The training loss is the latitude-weighted mean squared error of the normalised forecast,
+\begin{equation}
+\mathcal{L}_{\mathrm{weather}} = \frac{1}{V H W}\sum_{v,i,j} L(i)\,\big(\hat{x}_{v,i,j} - x_{v,i,j}\big)^2, \qquad L(i) = \frac{\cos\varphi_i}{\frac{1}{H}\sum_{i'}\cos\varphi_{i'}},
+\label{eq:wmse}
+\end{equation}
+where $\varphi_i$ is the latitude of row $i$.
+
+\section{Physics Losses}
+\subsection{Hypsometric Residual}
+For a layer between pressure levels $p_u < p_l$, the hypsometric residual of a field is
+\begin{equation}
+R = \frac{\Phi_{p_u} - \Phi_{p_l}}{g} - \frac{R_d}{g}\,\frac{T_{p_u} + T_{p_l}}{2}\,\ln\frac{p_l}{p_u},
+\label{eq:resid}
+\end{equation}
+computed on denormalised fields with $R_d = 287.05$\,J\,kg$^{-1}$\,K$^{-1}$ and $g = 9.80665$\,m\,s$^{-2}$. Even in ERA5 the residual is not zero: on the training data it has a mean of 3.7\,m and a standard deviation of 18.0\,m for the 500--850\,hPa layer, because the equation holds for virtual temperature (humidity is not available) and because the two-level mean approximates the layer mean. The loss therefore matches the residual of the forecast to that of the target (residual matching) rather than forcing it to zero.
+
+\subsection{Single-Layer Loss}
+The standard form of the loss, used as the reference physics variant, constrains the 500--850\,hPa layer only:
+\begin{equation}
+\mathcal{L}_{\mathrm{phys}}^{\mathrm{single}} = \mathrm{MSE}\big(R^{500\text{--}850}_{\mathrm{pred}},\, R^{500\text{--}850}_{\mathrm{true}}\big), \qquad
+\mathcal{L} = \mathcal{L}_{\mathrm{weather}} + \lambda\,\mathcal{L}_{\mathrm{phys}}^{\mathrm{single}},\ \lambda = 0.001.
+\end{equation}
+
+\subsection{Proposed Multi-Layer Loss}
+The experiments of Chapter~\ref{ch:results} show that the single-layer constraint moves inconsistency into the neighbouring, unconstrained layers. The proposed loss therefore constrains every adjacent pair of the seven pressure levels,
+\begin{equation*}
+\mathcal{K} = \{925\text{--}850, 850\text{--}700, 700\text{--}600, 600\text{--}500, 500\text{--}250, 250\text{--}50\}\ \mathrm{hPa},
+\end{equation*}
+with the loss
+\begin{equation}
+\mathcal{L}_{\mathrm{phys}}^{\mathrm{multi}} = \frac{1}{|\mathcal{K}|}\sum_{k\in\mathcal{K}} \frac{\mathrm{MSE}\big(R^{k}_{\mathrm{pred}},\, R^{k}_{\mathrm{true}}\big)}{s_k^2}.
+\label{eq:multi}
+\end{equation}
+The scale $s_k$ is the root-mean-square residual error of the starting model for layer $k$ on 4\,096 training samples (with a floor of 0.5\,m), so that every layer starts with a loss of about one and the thick upper layers, whose errors are tens of metres, do not dominate the thin lower ones. Summing the residuals of the three layers between 850 and 500\,hPa gives exactly the 500--850\,hPa thickness residual with a log-pressure trapezoidal mean temperature over 500, 600, 700 and 850\,hPa, so the old layer remains constrained with a better mean temperature. With a single layer and a fixed scale of 18\,m, Equation~\ref{eq:multi} reduces to the single-layer loss.
+
+\section{Hazard Heads}
+Each hazard $h$ has its own head, a two-layer perceptron applied to each of the nine encoder tokens $z_\ell \in \mathbb{R}^{1024}$:
+\begin{equation}
+o_\ell^{h} = W_2^{h}\,\mathrm{Dropout}\big(\mathrm{GELU}(W_1^{h} z_\ell + b_1^{h})\big) + b_2^{h} \in \mathbb{R}^{4},
+\end{equation}
+with a hidden size of 256 ($\approx$ 0.26 M parameters per head). The four outputs of each token are rearranged (``unpatchified'') to the $2\times2$ cells of its patch, in the same order as the weather head, giving a $6\times6$ map of logits. The loss is the class-weighted binary cross-entropy over the valid (defined) cells $\Omega_h$,
+\begin{equation}
+\mathcal{L}_h = -\frac{1}{|\Omega_h|}\sum_{c\in\Omega_h} \Big[ w^{+}_h\, y_c \log \sigma(o_c) + (1-y_c)\log\big(1-\sigma(o_c)\big) \Big],
+\end{equation}
+where $w^{+}_h$ is the ratio of negative to positive training cells (capped at 50). With a frozen encoder the heads are trained on cached tokens with AdamW (learning rate $10^{-3}$, weight decay $10^{-4}$, batch 256, at most 40 epochs, early stopping with patience 8 on the mean validation PR-AUC), with three seeds per encoder.
+
+\section{Training Strategies}
+The work proceeded in three experimental stages, each designed from the results of the previous one.
+
+\subsection{Joint Fine-Tuning with Uncertainty Weighting (v1)}
+The encoder, the weather head and the hazard heads were fine-tuned together from the base encoder, with five tasks (weather, physics and three hazards) balanced by homoscedastic uncertainty weighting \citep{kendall2018uncertainty}:
+\begin{equation}
+\mathcal{L} = \sum_{i} \Big( e^{-s_i}\,\mathcal{L}_i + s_i \Big), \qquad s_i = \log\sigma_i^2 \in [-6, 6].
+\label{eq:uw}
+\end{equation}
+At the optimum $e^{-s_i} = 1/\mathcal{L}_i$, so every task contributes on a comparable scale without hand-set weights. All hourly forecast pairs ($\approx$\,280\,000) were sampled, 65\,536 per epoch.
+
+\subsection{Staged Training (v2)}
+The v1 run revealed several problems (Chapter~\ref{ch:results}); the staged design in Figure~\ref{fig:stages} addresses each of them (Table~\ref{tab:v2fixes}).
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[
+  node distance=0.7cm,
+  blk/.style={draw, rounded corners=3pt, line width=0.8pt, align=center, text width=3.7cm, minimum height=1.6cm, font=\small},
+  arr/.style={-{Latex[length=2.2mm]}, line width=0.8pt}]
+\node[blk] (a) {\textbf{Stage A}\\encoder adaptation: fine-tune the base encoder for weather $\pm$ physics, 3 seeds};
+\node[blk, right=of a] (b) {\textbf{Stage B}\\frozen hazard heads on every Stage-A encoder, 3 head seeds each};
+\node[blk, right=of b] (c) {\textbf{Stage C}\\joint training: weather + physics + hazards, adaptive balancing};
+\draw[arr] (a) -- (b);
+\draw[arr] (b) -- (c);
+\end{tikzpicture}
+\caption{Staged training design (v2 and v3)}
+\label{fig:stages}
+\end{figure}
+
+\begin{table}[H]
+\centering
+\caption{Causes found in joint training v1 and the corresponding v2 fixes}
+\label{tab:v2fixes}
+\small
+\begin{tabular}{@{}p{5.6cm}p{7.8cm}@{}}
+\toprule
+\textbf{Cause in v1} & \textbf{Fix in v2}\\
+\midrule
+Weather not yet converged when the hazard-based selection stopped training & Stage A: fine-tune the encoder for weather ($\pm$ physics) before adding hazards\\
+Physics effect mixed with joint training & Stage B: compare physics and no-physics encoders with frozen heads, per seed\\
+Uncertainty weighting rewards overfitting tasks & Hazard weights capped at 2 ($s_h \ge -\log 2$); GradNorm as a second balancer\\
+24 near-duplicate hourly samples per label & Hazard losses use a separate batch of 64 samples, one per day (00 UTC)\\
+Fast hazard overfitting & Encoder learning rate $3\times10^{-5}$, head dropout 0.3, head weight decay $10^{-3}$\\
+Model selection ignored weather & Best validation PR-AUC only among epochs whose validation weather MSE is within 1\,\% of the start\\
+One fp16 overflow batch & Non-finite batches are skipped and counted\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+GradNorm \citep{chen2018gradnorm} adapts weights $w_i$ (with $\sum_i w_i$ equal to the number of tasks) so that the gradient norm of each weighted loss on a shared parameter $W$ (the last MLP layer of the last encoder block) approaches a common target:
+\begin{equation}
+G_i = \big\lVert \nabla_W\, w_i \mathcal{L}_i \big\rVert_2,\quad
+r_i = \frac{\mathcal{L}_i(t)/\mathcal{L}_i(0)}{\frac{1}{N}\sum_j \mathcal{L}_j(t)/\mathcal{L}_j(0)},\quad
+\mathcal{L}_{\mathrm{grad}} = \sum_i \Big| G_i - \bar{G}\, r_i^{\alpha} \Big|,
+\end{equation}
+with $\alpha = 1.5$, the target treated as a constant, and a floor of 0.05 on each weight. Unlike uncertainty weighting, GradNorm does not increase the weight of a task merely because its training loss is small.
+
+\subsection{Multi-Layer Physics (v3)}
+Stage A was repeated with the multi-layer loss (Equation~\ref{eq:multi}) and three seeds, and Stage B was run on all nine encoders (multi-layer, single-layer and no physics) so that the three variants are compared on identical samples.
+
+\section{Baselines}
+\label{sec:baselines}
+All baselines use the same samples and only information available at issue time:
+\begin{itemize}
+  \item \textbf{Climatology:} the training-period event frequency of each cell for the target calendar day ($\pm$15 days).
+  \item \textbf{Persistence:} the label of the latest fully observed day (day $D-1$ for ERA5-based heatwave and wind labels; $D-2$ for IMD rainfall because of its 03 UTC day boundary).
+  \item \textbf{Logistic regression:} one class-balanced logistic regression per hazard and cell on the same flattened, normalised inputs \citep{pedregosa2011sklearn}, with the regularisation $C \in \{0.01, 0.1, 1\}$ chosen on validation PR-AUC.
+\end{itemize}
+For the weather forecast, persistence (the input field as the forecast) and the training-period day-of-year and hour climatology are used \citep{rasp2020weatherbench}.
+
+\section{Calibration, Blending and Alerts}
+The heads and the logistic baseline are trained with class weights, so their raw probabilities are over-confident. Platt scaling \citep{platt1999probabilistic} fits, on the validation years and per hazard,
+\begin{equation}
+p_{\mathrm{cal}} = \sigma\!\big(a\,\mathrm{logit}(p) + b\big),
+\end{equation}
+which is monotonic and leaves PR-AUC and ROC-AUC unchanged. A blend of the calibrated ClimaX and logistic probabilities, $p = w\,p_{\mathrm{ClimaX}} + (1-w)\,p_{\mathrm{logistic}}$, uses the weight $w \in \{0, 0.1, \dots, 1\}$ with the best validation PR-AUC. An alert is issued when the calibrated probability exceeds the threshold that maximises F1 on the validation years.
+
+\section{Evaluation}
+\subsection{Weather Forecast}
+Weather forecasts are scored with the latitude-weighted RMSE of each variable at 72 hours on the full test period. Physical consistency is measured by the RMSE between the hypsometric residuals of the forecast and of the truth for each layer, including layers that are not constrained during training.
+
+\subsection{Hazard Detection}
+Hazard scores are pooled over the valid cell-days of the test years:
+\begin{itemize}
+  \item \textbf{PR-AUC} (primary; no-skill level equals the prevalence $\pi$) and ROC-AUC;
+  \item precision, recall and F1 at the validation-chosen threshold;
+  \item the Brier score $\mathrm{BS} = \frac{1}{n}\sum (p - y)^2$ and the Brier skill score against climatology, $\mathrm{BSS} = 1 - \mathrm{BS}/\mathrm{BS}_{\mathrm{clim}}$;
+  \item the expected calibration error over ten probability bins, $\mathrm{ECE} = \sum_b \frac{n_b}{n}\,\big| \bar{y}_b - \bar{p}_b \big|$.
+\end{itemize}
+
+\subsection{Statistical Testing}
+Differences in test PR-AUC between two models are assessed with a paired block bootstrap \citep{kunsch1989jackknife}: the test days are resampled in blocks of seven consecutive days (1\,000 resamples), both models are scored on the same resample, and the 2.5th and 97.5th percentiles of the difference form a 95\,\% confidence interval. A difference is called significant when the interval excludes zero. Training randomness is covered by three seeds per configuration.
+
+\section{Implementation}
+The code is written in Python with PyTorch \citep{paszke2019pytorch}, scikit-learn \citep{pedregosa2011sklearn} and the original ClimaX implementation, which is left unchanged; all new code is in a separate package with 55 unit and integration tests. Training ran on Kaggle with two NVIDIA T4 GPUs and mixed precision (fp16). The experiments are packaged as Kaggle notebooks that clone a fixed commit of the repository, and every result in Chapter~\ref{ch:results} is produced by code and stored with the commit that produced it. The hyperparameters are listed in Appendix~\ref{app:hyper}.
